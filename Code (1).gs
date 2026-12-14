@@ -1,10 +1,5 @@
 /**
- * CS Sales validation: serves the dashboard and stores its published results.
- *
- * Published results are kept as JSON files in a Drive folder owned by the account that
- * deployed the web app (the web app runs as that account). Anyone who can open the web app
- * can read them; only the owner and editors of this Apps Script project can publish them,
- * as only the owner and editors of the original page could.
+ * backend
  */
 
 var ICON_URL = 'https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/72x72/1f4de.png';
