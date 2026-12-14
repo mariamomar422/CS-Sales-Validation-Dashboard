@@ -1,0 +1,41 @@
+<script>
+/* Google Apps Script versions of the three services the dashboard used from its original host
+   (window.claude.use): "downloads" saves files, "db" stores published results, "user" (not used). */
+(function(){
+"use strict";
+function run(fn,args){
+  return new Promise(function(resolve,reject){
+    google.script.run
+      .withSuccessHandler(resolve)
+      .withFailureHandler(function(err){
+        var msg=String(err&&err.message||err||"");
+        var m=msg.match(/\b(not_granted|permission_denied|quota_exceeded)\b/);
+        var e=new Error(msg);if(m)e.code=m[1];reject(e);
+      })[fn].apply(null,args);
+  });
+}
+var downloads={
+  save:function(o){
+    return new Promise(function(resolve){
+      var blob=o.data instanceof Blob?o.data:new Blob([o.data],{type:/\.csv$/i.test(o.filename)?"text/csv;charset=utf-8":"application/octet-stream"});
+      var url=URL.createObjectURL(blob),a=document.createElement("a");
+      a.href=url;a.download=o.filename;a.style.display="none";
+      document.body.appendChild(a);a.click();
+      setTimeout(function(){URL.revokeObjectURL(url);a.remove();},2000);
+      resolve();
+    });
+  }
+};
+var db={
+  doc:function(path){
+    return{
+      get:function(){return run("pubGet",[path]).then(function(s){var v;
+        return{exists:s!=null,data:function(){if(v===undefined)v=JSON.parse(s);return v;}};});},
+      set:function(obj){return run("pubSet",[path,JSON.stringify(obj)]);},
+      delete:function(){return run("pubDelete",[path]);}
+    };
+  }
+};
+window.claude={use:function(name){return Promise.resolve(name==="downloads"?downloads:name==="db"?db:null);}};
+})();
+</script>
