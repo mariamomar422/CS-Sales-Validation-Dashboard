@@ -304,7 +304,17 @@ const isExcludedInit=v=>S.settings.excludedInitiatives.some(x=>initKey(x)===init
 const clone=o=>JSON.parse(JSON.stringify(o));
 
 /* ---------- State ---------- */
-const S={files:{},placerMap:[],mapping:[],rejected:new Set(),suggestions:[],dateOrder:"dmy",tab:"upload",results:null,settings:clone(DEFAULT_SETTINGS),
+const S={
+  files:{},
+  placerMap:[],
+  mapping:[],
+  rejected:new Set(),
+  manual:[],
+  suggestions:[],
+  dateOrder:"dmy",
+  tab:"upload",
+  results:null,
+  settings:clone(DEFAULT_SETTINGS),
   ui:{t:{q:"",agent:"",status:"",limit:150,open:new Set()},g:{q:"",agent:"",repeat:true,limit:150,open:new Set()},o:{q:"",agent:"",status:"",via:"",limit:150,open:new Set(),fields:new Set()},c:{q:"",status:"",limit:150},a:{region:""},p:{region:"",agent:"",src:"",top:25,hideFree:true},m:{q:"",limit:100},k:{q:"",changed:false,limit:150},f:{q:"",agent:"",src:"",region:"",type:"",from:"",to:"",team:false,limit:200}}};
 let downloads=null;
 
@@ -713,7 +723,14 @@ function renderDatalists(){
 }
 function renderModes(){
   const m=S.mode||"validation";
-  $("#modes").innerHTML=[["validation","Validation"],["analysis","Analysis"]].map(([k,l])=>`<button role="tab" aria-selected="${m===k}" data-mode="${k}">${l}</button>`).join("");
+ const modes = isAdmin()
+  ? [["validation", "Validation"], ["analysis", "Analysis"]]
+  : [["analysis", "Analysis"]];
+
+$("#modes").innerHTML = modes
+  .map(([k, l]) =>
+    `<button role="tab" aria-selected="${m===k}" data-mode="${k}">${l}</button>`
+  ).join("");
   $("#steps").style.display=m==="analysis"?"none":"";
   const an=$("#anav");an.style.display=m==="analysis"?"":"none";
   const secs=S.tab==="products"?[["p-overview","Overview"],["p-skus","Top SKUs"],["p-brands","Brands"],["p-categories","Categories"],["p-geo","Countries and cities"],["p-delivery","Delivery and status"],["p-agents","By agent"]]
@@ -725,11 +742,35 @@ function renderModes(){
   const nf=FILE_ORDER.filter(k=>S.files[k]).length;
   $("#sideFoot").innerHTML=`${nf} of ${FILE_ORDER.length} files loaded. Files stay in this browser only.`;
 }
-function setMode(m,push){
-  S.mode=m==="analysis"?"analysis":"validation";
-  if(S.mode==="analysis"){if(S.tab!=="analysis"&&S.tab!=="products"){S.vtab=S.tab;S.tab="analysis";}}else if(S.tab==="analysis"||S.tab==="products")S.tab=S.vtab||"upload";
-  if(push){try{google.script.history.replace(null,{},S.mode);}catch(e){}}
-  render();window.scrollTo({top:0});
+function setMode(m, push) {
+
+  // Managers are not allowed to enter Validation
+  if (m === "validation" && !isAdmin()) {
+    S.mode = "analysis";
+    S.tab = "analysis";
+    render();
+    return;
+  }
+
+  S.mode = m === "analysis" ? "analysis" : "validation";
+
+  if (S.mode === "analysis") {
+    if (S.tab !== "analysis" && S.tab !== "products") {
+      S.vtab = S.tab;
+      S.tab = "analysis";
+    }
+  } else if (S.tab === "analysis" || S.tab === "products") {
+    S.tab = S.vtab || "upload";
+  }
+
+  if (push) {
+    try {
+      google.script.history.replace(null, {}, S.mode);
+    } catch (e) {}
+  }
+
+  render();
+  window.scrollTo({ top: 0 });
 }
 google.script.history.setChangeHandler(ev=>{const h=ev.location.hash;if((h==="analysis"||h==="validation")&&h!==S.mode)setMode(h,false);});
 function render(){
@@ -1768,7 +1809,13 @@ function placerSection(){
 }
 
 /* ---------- Published results (db) ---------- */
-let pubDb=null,pubUser=null;
+let pubDb = null, pubUser = null;
+let currentAccess = null;
+
+function isAdmin() {
+  return currentAccess &&
+    currentAccess.role === "Admin_Analyst";
+}
 const AR=()=>S.results||(S.snapshot?S.snapshot.R:null);
 function methodItems(){
   const R=S.results;if(!R)return[];const tmp=document.createElement("div");
@@ -1806,8 +1853,24 @@ async function publishResults(){
   S.publishing=false;render();
 }
 async function loadSnapshot(){
-  if(!pubDb)return;
-  try{const m=await pubDb.doc("pub/meta").get();if(!m.exists)return;const meta=m.data();S.pubMeta={published:meta.published,month:meta.month};
+  if(!pubDb)return;try {
+  const m = await pubDb.doc("pub/meta").get();
+
+  if (!m.exists) {
+    if (!isAdmin()) {
+      $("#view").innerHTML = `
+        <section class="panel">
+          <div class="panel-head">
+            <h2>No published results yet</h2>
+            <p>There are no published results available at the moment. Please contact the Admin team.</p>
+          </div>
+        </section>
+      `;
+    }
+    return;
+  }
+
+  const meta = m.data();S.pubMeta={published:meta.published,month:meta.month};
     if(Object.keys(S.files).length)return render();
     const get=async(k)=>{const out=[];for(let i=0;i<((meta.counts||{})[k]||0);i++){const d=await pubDb.doc(`pub/${k}_${i}`).get();if(!d.exists||d.data().pid!==meta.pid)throw{code:"stale"};out.push(...(d.data().rows||[]));}return out;};
     const tk=await get("tk"),cr=await get("cr"),ln=meta.hasItems?await get("ln"):[],sk=meta.hasItems?await get("sk"):[];
@@ -1863,6 +1926,23 @@ document.addEventListener("click",e=>{
   const act=e.target.closest("[data-act]");
   if(act){
     const a=act.dataset.act;
+        // Managers can only use read-only Analysis actions
+    const managerAllowedActions = [
+      "toggle-ticket",
+      "toggle-order",
+      "toggle-ofields",
+      "toggle-group",
+      "more-tickets",
+      "more-groups",
+      "more-orders",
+      "export-analysis",
+      "export-products",
+      "print-analysis"
+    ];
+
+    if (!isAdmin() && !managerAllowedActions.includes(a)) {
+      return;
+    }
     if(a==="toggle-ticket"){const ix=+act.dataset.ix,o=S.ui.t.open;o.has(ix)?o.delete(ix):o.add(ix);renderTicketTable();return;}
     if(a==="toggle-order"){const ix=+act.dataset.ix,o=S.ui.o.open;o.has(ix)?o.delete(ix):o.add(ix);renderOrderTable();return;}
     if(a==="toggle-ofields"){const k=act.dataset.key,o=S.ui.o.fields;o.has(k)?o.delete(k):o.add(k);renderOrderTable();return;}
@@ -1909,23 +1989,65 @@ document.addEventListener("click",e=>{
     if(a==="map-add"){const mq=$("#addMaq").value.trim(),fr=$("#addFresh").value.trim();if(!mq||!fr){toast("Enter both a Maqsam name and a Freshdesk name");return;}upsertMapping(mq,fr,"Manual");refresh();toast("Mapping added");return;}
     return;
   }
-  const tab=e.target.closest("[data-tab]");
-  if(tab){if(S.mode==="analysis"&&tab.dataset.tab!=="analysis"){S.tab=tab.dataset.tab;setMode("validation",true);return;}S.tab=tab.dataset.tab;render();window.scrollTo({top:0});return;}
+  const tab = e.target.closest("[data-tab]");
+
+if (tab) {
+
+  // Block validation tabs for managers
+  if (!isAdmin()) {
+    return;
+  }
+
+  if (S.mode === "analysis" && tab.dataset.tab !== "analysis") {
+    S.tab = tab.dataset.tab;
+    setMode("validation", true);
+    return;
+  }
+
+  S.tab = tab.dataset.tab;
+  render();
+  window.scrollTo({ top: 0 });
+  return;
+}
   const at=e.target.closest("[data-atab]");
   if(at){S.tab=at.dataset.atab;render();window.scrollTo({top:0});return;}
   const jp=e.target.closest("[data-jump]");
   if(jp){const el=document.getElementById(jp.dataset.jump);if(el)el.scrollIntoView({behavior:"smooth",block:"start"});return;}
   const md=e.target.closest("[data-mode]");
   if(md){setMode(md.dataset.mode,true);return;}
-  const drop=e.target.closest("[data-drop]");
-  if(drop&&!e.target.closest("input")){const inp=drop.querySelector("input[type=file]");if(inp)inp.click();}
+  const drop = e.target.closest("[data-drop]");
+
+if (drop && !e.target.closest("input")) {
+  if (!isAdmin()) return;
+
+  const inp = drop.querySelector("input[type=file]");
+  if (inp) inp.click();
+}
 });
-document.addEventListener("keydown",e=>{
-  const drop=e.target.closest&&e.target.closest("[data-drop]");
+document.addEventListener("keydown", e => {
+  if (!isAdmin()) return;
+
+  const drop = e.target.closest && e.target.closest("[data-drop]");
   if(drop&&e.target===drop&&(e.key==="Enter"||e.key===" ")){e.preventDefault();drop.querySelector("input[type=file]").click();}
 });
-document.addEventListener("change",async e=>{
-  const t=e.target;
+document.addEventListener("change", async e => {
+  const t = e.target;
+
+  // Managers can only change Analysis and Products filters
+  if (!isAdmin()) {
+    const allowedFilters = [
+      "aregion",
+      "pregion",
+      "pagent",
+      "psrc",
+      "ptop",
+      "pfree"
+    ];
+
+    if (!allowedFilters.includes(t.id)) {
+      return;
+    }
+  }
   if(t.dataset.file){if(t.files&&t.files[0])await handleFile(t.dataset.file,t.files[0]);return;}
   if(t.dataset.ovr!=null){const key=t.dataset.ovr;const F=finalCredits(S.results);const c=F.checks.find(x=>x.key===key);
     const def=c?(c.overridden?null:c.chosen):null;S.overrides[key]=t.value;saveOverrides();render();toast(`Order now credited to ticket ${t.value}`);return;}
@@ -1971,7 +2093,11 @@ document.addEventListener("change",async e=>{
   if(t.id==="ostatus"){S.ui.o.status=t.value;S.ui.o.limit=150;renderOrderTable();return;}
   if(t.id==="grepeat"){S.ui.g.repeat=t.checked;S.ui.g.limit=150;renderGroupTable();return;}
 });
-document.addEventListener("input",e=>{
+document.addEventListener("input", e => {
+
+  // Managers cannot use Validation search fields
+  if (!isAdmin()) return;
+
   if(e.target.id==="tq"){S.ui.t.q=e.target.value;S.ui.t.limit=150;renderTicketTable();}
   if(e.target.id==="gq"){S.ui.g.q=e.target.value;S.ui.g.limit=150;renderGroupTable();}
   if(e.target.id==="fq"){S.ui.f.q=e.target.value;S.ui.f.limit=200;const pos=e.target.selectionStart;render();const el=$("#fq");if(el){el.focus();try{el.setSelectionRange(pos,pos);}catch(_){}}}
@@ -1979,10 +2105,16 @@ document.addEventListener("input",e=>{
   if(e.target.id==="mq"){S.ui.m.q=e.target.value;const pos=e.target.selectionStart;render();const el=$("#mq");if(el){el.focus();try{el.setSelectionRange(pos,pos);}catch(_){}}}
   if(e.target.id==="cq"){S.ui.c.q=e.target.value;S.ui.c.limit=150;renderCouponTable();}
   if(e.target.id==="oq"){S.ui.o.q=e.target.value;S.ui.o.limit=150;renderOrderTable();}
+
 });
 document.addEventListener("dragover",e=>{e.preventDefault();const d=e.target.closest&&e.target.closest("[data-drop]");document.querySelectorAll(".drop.over").forEach(x=>{if(x!==d)x.classList.remove("over");});if(d)d.classList.add("over");});
 document.addEventListener("dragleave",e=>{const d=e.target.closest&&e.target.closest("[data-drop]");if(d&&!d.contains(e.relatedTarget))d.classList.remove("over");});
-document.addEventListener("drop",async e=>{e.preventDefault();document.querySelectorAll(".drop.over").forEach(x=>x.classList.remove("over"));
+document.addEventListener("drop", async e => {
+  e.preventDefault();
+
+  if (!isAdmin()) return;
+
+  document.querySelectorAll(".drop.over").forEach(x => x.classList.remove("over"));
   const d=e.target.closest&&e.target.closest("[data-drop]");const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
   if(d&&f)await handleFile(d.dataset.drop,f);else if(f&&S.tab==="upload")toast("Drop the file on one of the cards so it’s read as the right export");});
 
@@ -1998,10 +2130,51 @@ async function uploadMapping(file){
 }
 
 /* ---------- Start ---------- */
-loadState();loadManual();loadOverrides();S.mode="validation";refresh();google.script.url.getLocation(l=>{if(l.hash==="analysis"&&S.mode!=="analysis")setMode("analysis",false);});
-(async()=>{await restoreFiles();try{if(window.claude&&typeof window.claude.use==="function"){pubDb=await window.claude.use("db");pubUser=await window.claude.use("user");}}catch(e){pubDb=null;}await loadSnapshot();})();
-(async()=>{try{if(window.claude&&typeof window.claude.use==="function"){downloads=await window.claude.use("downloads");if(downloads)render();}}catch(e){downloads=null;}})();
-})();
+
+(async function() {
+  try {
+    if (!window.claude || typeof window.claude.use !== "function") {
+      throw new Error("Platform services unavailable");
+    }
+
+    // Connect to services
+    pubDb = await window.claude.use("db");
+    pubUser = await window.claude.use("user");
+    downloads = await window.claude.use("downloads");
+
+    // Get current user's permissions
+    currentAccess = await pubUser.get();
+
+    // Admin can restore local working data
+    if (isAdmin()) {
+      loadState();
+      loadManual();
+      loadOverrides();
+      await restoreFiles();
+
+      S.mode = "validation";
+      S.tab = "upload";
+    } else {
+      // Manager sees published analysis only
+      S.mode = "analysis";
+      S.tab = "analysis";
+    }
+
+    refresh();
+    render();
+
+    // Load published results
+    await loadSnapshot();
+
+  } catch (e) {
+    console.error("Application startup failed:", e);
+    document.querySelector("#view").innerHTML =
+      "<p>Unable to load your access or dashboard data. Please contact the administrator.</p>";
+  }
+  })();
+
+})(); // Close the main application function
+
 </script>
 </body>
 </html>
