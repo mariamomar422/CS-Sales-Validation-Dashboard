@@ -1,4 +1,6 @@
 <script>
+/* Google Apps Script versions of the three services the dashboard used from its original host
+   (window.claude.use): "downloads" saves files, "db" stores published results, "user" (not used). */
 (function(){
 "use strict";
 function run(fn,args){
@@ -34,6 +36,19 @@ var db={
     };
   }
 };
-window.claude={use:function(name){return Promise.resolve(name==="downloads"?downloads:name==="db"?db:null);}};
-})();
+var user = {
+  get: function() {
+    return run("getCurrentUserAccess", []);
+  }
+};
+window.claude = {
+  use: function(name) {
+    return Promise.resolve(
+      name === "downloads" ? downloads :
+      name === "db" ? db :
+      name === "user" ? user :
+      null
+    );
+  }
+};})();
 </script>
