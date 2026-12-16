@@ -672,6 +672,12 @@ const pad2=n=>String(n).padStart(2,"0");
 function currentMonth(){const d=new Date(Date.now()+4*36e5);return d.getUTCFullYear()+"-"+pad2(d.getUTCMonth()+1);}
 function prevMonth(m){let[y,mo]=m.split("-").map(Number);mo--;if(mo<1){mo=12;y--;}return y+"-"+pad2(mo);}
 function monthLabel(m){const[y,mo]=m.split("-").map(Number);return new Date(Date.UTC(y,mo-1,1)).toLocaleString("en-GB",{timeZone:"UTC",month:"short",year:"numeric"});}
+function inSelMonth(date){
+  if(!date)return false;
+  const [y,mo]=selMonth().split("-").map(Number);
+  const t=date.getTime();
+  return t>=Date.UTC(y,mo-1,1)&&t<Date.UTC(y,mo,1);
+}
 function selMonth(){if(S.ui.month)return S.ui.month;const F=S.files.fresh;
   /* Default: the current month, or the latest month in the Freshdesk file if the current month has no tickets yet. */
   if(F){if(F._lastM===undefined){const m=ticketMonths();F._lastM=m.has(currentMonth())?currentMonth():([...m.keys()].sort().pop()||null);}if(F._lastM)return F._lastM;}return currentMonth();}
@@ -1515,7 +1521,7 @@ function addManual(ticketId,orderId,comment,usd){
 function viewManual(){
   const R=S.results,u=S.ui.m,q=(u.q||"").toLowerCase().trim();
   const done=new Set(S.manual.map(m=>normOid(m.orderId)));
-  const un=R&&R.coupons?R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff")&&!done.has(x.key)&&(!q||[x.id,x.email,[...x.codes].join(" ")].some(v=>String(v).toLowerCase().includes(q)))):[];
+  const un=R&&R.coupons?R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff")&&!done.has(x.key)&&inSelMonth(x.date)&&(!q||[x.id,x.email,[...x.codes].join(" ")].some(v=>String(v).toLowerCase().includes(q)))):[];
   const admin=un.filter(x=>x.src.has("Admin")),coupon=un.filter(x=>!x.src.has("Admin"));
   const row=(x,list)=>`<tr><td class="nowrap">${esc(x.id)}</td><td class="nowrap">${esc(fmtDate(x.date))}</td><td>${esc(x.email)||"—"}</td>${list==="coupon"?`<td class="nowrap">${esc([...x.codes].join(", "))||"—"}</td>`:`<td class="nowrap">${esc(x.placedBy)||"—"}</td>`}<td class="num nowrap">${fmtUSD(x.usd)}</td><td>${esc(x.status)}</td>
     <td><input class="field mv-in" list="dl-tickets" data-mvt="${esc(x.key)}" placeholder="Ticket ID" aria-label="Ticket ID for order ${esc(x.id)}"></td><td><input class="field mv-in wide" data-mvc="${esc(x.key)}" placeholder="Comment" aria-label="Comment for order ${esc(x.id)}"></td>
@@ -1531,14 +1537,14 @@ function viewManual(){
   return `<section class="panel"><div class="panel-head"><h2>Add a sale manually</h2><p>Link any order to any uploaded ticket. It counts as a successful sale for that ticket’s agent, whatever the call, window or status rules say, and shows in the Analysis as a manual order.</p></div>
       <div class="mv-form"><input class="field" id="mvTicket" list="dl-tickets" placeholder="Ticket ID" aria-label="Ticket ID"><input class="field" id="mvOrder" placeholder="Order number" aria-label="Order number"><input class="field wide" id="mvComment" placeholder="Comment: why this sale is valid" aria-label="Comment"><input class="field" id="mvUsd" type="number" min="0" step="any" placeholder="USD (if order not in files)" aria-label="USD amount"><button class="btn primary" data-act="mv-add">Add and count</button></div></section>
     <section class="panel"><div class="toolbar" style="margin:0"><div class="grow"><input class="field" id="mq" type="search" placeholder="Search order number, email or coupon code" value="${esc(u.q||"")}" aria-label="Search unmatched orders"></div></div></section>
-    ${table(admin,"admin","Admin orders not credited to an agent","Admin orders whose placer isn’t mapped to an agent on the Agent mapping tab. Map the placer there, or validate an order here by entering a ticket. Canceled, closed and other excluded statuses, and orders outside the validated months, aren’t listed.")}
+    ${table(admin,"admin","Admin orders not credited to an agent","Admin orders whose placer isn’t mapped to an agent on the Agent mapping tab. Map the placer there, or validate an order here by entering a ticket. Canceled, closed and other excluded statuses, and orders outside the selected month, aren’t listed.")}
     ${table(coupon,"coupon","Coupon orders with no ticket",`Orders with a CS Sales coupon whose email doesn’t match any uploaded ticket, and ${(S.settings.nonSalesCoupons||[]).join(", ")||"non-sales coupon"} orders with no ticket at all (non-sales or CS Sales). Same exclusions as above.`)}
     <section class="panel"><div class="panel-head"><h2>Manually validated <span class="pill ok">${S.manual.length}</span></h2><p>${mc.length.toLocaleString()} of these fall in the validated months and are counted in the Analysis. Saved in this browser; download a copy to keep or share it.</p></div>
       <div class="toolbar">${downloads?`<button class="btn" data-act="mv-export">Download manual validations (.csv)</button>`:""}<button class="btn" data-act="mv-import">Upload manual validations</button></div>
       ${S.manual.length?`<div class="tbl"><table><thead><tr><th>Ticket</th><th>Agent credited</th><th>Order</th><th>Order date (UAE)</th><th class="num">USD</th><th>Comment</th><th>Added</th><th></th></tr></thead><tbody>${doneRows}</tbody></table></div>`:`<div class="empty">No manual validations yet.</div>`}</section>`;
 }
 function pendingManual(){const R=S.results;if(!R||!R.coupons)return[];const done=new Set(S.manual.map(m=>normOid(m.orderId)));
-  return R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff")&&!done.has(x.key));}
+  return R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff")&&!done.has(x.key)&&inSelMonth(x.date));}
 function exportManualQueue(kind){
   const list=pendingManual().filter(x=>kind==="admin"?x.src.has("Admin"):!x.src.has("Admin"));
   if(!list.length){toast("Nothing left to validate here.");return;}
