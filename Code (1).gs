@@ -230,4 +230,3 @@ function testCurrentUserIdentity() {
     testedAt: new Date().toISOString()
   };
 }
-
