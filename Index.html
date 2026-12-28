@@ -285,7 +285,7 @@ const STATUS={
   "bad-phone":{label:"Phone missing or invalid",cls:"bad"}
 };
 const TZS=[["Asia/Dubai","UAE time (GMT+4)"],["Africa/Cairo","Cairo time (GMT+2, GMT+3 in summer)"],["Asia/Riyadh","Saudi time (GMT+3)"],["UTC","GMT"]];
-const DEFAULT_SETTINGS={windowDays:7,extendSecs:30,extendField:"ringing",tz:{fresh:"Asia/Dubai",other:"Asia/Dubai",maqsam:"Africa/Cairo",magento:"UTC",coupons:"UTC"},displayTz:"Asia/Dubai",orderBeforeDays:2,csWindowDays:7,countRepeat:true,excludedStatuses:["Canceled","Closed","Pending","Pending Payment"],usdRates:{AED:3.6725,SAR:3.75,QAR:3.64,BHD:0.376,OMR:0.3845,KWD:0.308,JOD:0.709,USD:1},excludedInitiatives:["Services For Mumz","OOS","Inbound","(blank)"],windowMode:"elapsed",couponCode:"",replaceCallOrders:true,excludedCoupons:[],nonSalesCoupons:["WN100"],excludedPeople:["Amr Magdy","Jeremie Andador"],excludedEmails:["mumzworld.marketing@mumzworld.com"]};
+const DEFAULT_SETTINGS={tz:{fresh:"Asia/Dubai",other:"Asia/Dubai",maqsam:"Africa/Cairo",magento:"UTC",coupons:"UTC"},displayTz:"Asia/Dubai",regWindowDays:2,csWindowDays:7,campaignCodes:{Influencer:[],Agency:[],Marketing:[],CRM:[]},countRepeat:true,excludedStatuses:["Canceled","Closed","Pending","Pending Payment"],usdRates:{AED:3.6725,SAR:3.75,QAR:3.64,BHD:0.376,OMR:0.3845,KWD:0.308,JOD:0.709,USD:1},excludedInitiatives:["Services For Mumz","OOS","Inbound","(blank)"],windowMode:"elapsed",couponCode:"",replaceCallOrders:true,nonSalesCoupons:["WN100"],excludedPeople:["Amr Magdy","Jeremie Andador"],excludedEmails:["mumzworld.marketing@mumzworld.com"]};
 /* People who are not CS Sales agents: their tickets, calls and the orders they placed are left out completely. Orders for these customer emails are left out too. */
 const nameWords=v=>String(v==null?"":v).toLowerCase().split("@")[0].replace(/\.ext$/,"").replace(/[^a-z]+/g," ").trim().split(/\s+/).filter(Boolean);
 const isExcludedPerson=v=>{const w=new Set(nameWords(v));if(!w.size)return false;return (S.settings.excludedPeople||[]).some(x=>{const e=nameWords(x);return e.length&&e.every(t=>w.has(t));});};
@@ -297,7 +297,30 @@ function excludedOrderKeys(){const F=S.files.coupons,out=new Map();if(!F)return 
       else if(k==="admin"){const pb=parsePlacer(g(r,"comment"));if(pb&&isExcludedPerson(pb))out.set(key,"placer");}});});
   return out;}
 const isNonSalesCoupon=c=>(S.settings.nonSalesCoupons||[]).some(x=>x.trim().toUpperCase()===String(c||"").trim().toUpperCase());
-const isExcludedCoupon=c=>S.settings.excludedCoupons.some(x=>x.trim().toUpperCase()===String(c||"").trim().toUpperCase());
+/* Influencer, Agency, Marketing and CRM campaign codes (listed in Settings): orders with them are Not CS Sales. */
+const CAMPAIGN_TYPES=["Influencer","Agency","Marketing","CRM"];
+function campaignOf(code){const c=String(code||"").trim().toUpperCase();if(!c)return "";const m=S.settings.campaignCodes||{};return CAMPAIGN_TYPES.find(k=>(m[k]||[]).some(x=>String(x).trim().toUpperCase()===c))||"";}
+/* Sales/CS codes: one shared list for every user, kept on the server (Code.gs, Script Properties). Coupon orders with a ticked code are CS code orders.
+   S.salesCodes holds only what the server last returned in this page; it is never saved in the browser. If the server can't be reached, it is cleared
+   and results that need it are not shown. */
+const isSalesCode=c=>(S.salesCodes||[]).some(x=>x.on&&String(x.code).trim().toUpperCase()===String(c||"").trim().toUpperCase());
+let salesCodesSvc=null;
+const codesErrMsg=e=>{const m=String(e&&e.message||e||"");return /permission_denied/.test(m)?"Only Admin_Analyst users can change the Sales/CS codes.":/not_granted/.test(m)?"Your access to this dashboard couldn’t be confirmed.":/invalid_code/.test(m)?"Enter a valid code.":"The server couldn’t be reached.";};
+async function loadSalesCodes(){
+  S.salesCodesLoading=true;
+  try{if(!salesCodesSvc)salesCodesSvc=await window.claude.use("salesCodes");if(!salesCodesSvc)throw new Error("unavailable");
+    const l=await salesCodesSvc.get();if(!Array.isArray(l))throw new Error("unavailable");
+    const changed=JSON.stringify(l)!==JSON.stringify(S.salesCodes);S.salesCodes=l;S.salesCodesErr="";S.salesCodesLoading=false;return changed;}
+  catch(e){const had=S.salesCodes!=null||!S.salesCodesErr;S.salesCodes=null;S.salesCodesErr=codesErrMsg(e);S.salesCodesLoading=false;return had;}}
+async function reloadSalesCodes(){if(!isAdmin())return;if(await loadSalesCodes())refresh();}
+async function changeSalesCode(code,on,isAdd){
+  if(!isAdmin()){toast("Only Admin_Analyst users can change the Sales/CS codes.");return;}
+  if(!S.salesCodes){toast("The Sales/CS codes couldn’t be loaded. Use Retry first.");return;}
+  try{if(!salesCodesSvc)salesCodesSvc=await window.claude.use("salesCodes");
+    const l=isAdd?await salesCodesSvc.add(code):await salesCodesSvc.set(code,on);if(!Array.isArray(l))throw new Error("unavailable");
+    S.salesCodes=l;S.salesCodesErr="";refresh();toast(isAdd?`${code} added as a Sales/CS code for everyone`:on?`${code} is now a Sales/CS code for everyone`:`${code} is no longer a Sales/CS code for anyone`);}
+  catch(e){toast(`Not saved: ${codesErrMsg(e)}`);await loadSalesCodes();refresh();}}
+function salesCodesProblem(){return S.salesCodesLoading&&!S.salesCodes?"Loading the shared Sales/CS codes…":S.salesCodes?"":`The shared Sales/CS codes couldn’t be loaded. ${S.salesCodesErr||""} Results that use coupon orders aren’t shown until they load.`;}
 function couponCodesInFile(){const F=S.files.coupons,m=new Map();if(!F||!F.coupon||F.coupon.colmap.code==null)return m;F.coupon.rows.forEach(r=>{const c=str(r[F.coupon.colmap.code]).toUpperCase();if(c)m.set(c,(m.get(c)||0)+1);});return m;}
 const initKey=s=>String(s==null?"":s).trim().toLowerCase()||"(blank)";
 const isExcludedInit=v=>S.settings.excludedInitiatives.some(x=>initKey(x)===initKey(v));
@@ -339,7 +362,7 @@ function mergeDefaults(){
 function loadState(){
   try{const j=JSON.parse(localStorage.getItem(LS_KEY)||"null");
     if(j&&Array.isArray(j.mapping)){S.mapping=j.mapping;S.placerMap=Array.isArray(j.placerMap)?j.placerMap:[];S.rejected=new Set(j.rejected||[]);S.dateOrder=j.dateOrder==="mdy"?"mdy":"dmy";
-      if(j.settings){const d=clone(DEFAULT_SETTINGS);S.settings=Object.assign(d,j.settings,{tz:Object.assign(d.tz,j.settings.tz||{}),usdRates:Object.assign(d.usdRates,j.settings.usdRates||{}),displayTz:"Asia/Dubai"});}
+      if(j.settings){const d=clone(DEFAULT_SETTINGS);S.settings=Object.assign(d,j.settings,{tz:Object.assign(d.tz,j.settings.tz||{}),usdRates:Object.assign(d.usdRates,j.settings.usdRates||{}),displayTz:"Asia/Dubai"});delete S.settings.salesCodes;delete S.settings.salesCodes202612;}
       mergeDefaults();return;}
   }catch(e){}
   S.mapping=defaultMapping();S.settings.salesList202612=true;S.settings.salesList202612b=true;S.settings.salesList202612c=true;NOT_SALES_MAPPED.forEach(([a,b])=>S.rejected.add(normKey(a)+"|"+normKey(b)));
@@ -559,27 +582,16 @@ function runAutoDetect(){
 
 /* ---------- Validation ---------- */
 const NO_ANSWER_RE=/no[\s_-]*answer|unanswer|not[\s_-]*answer|missed/i;
-const ROLE={starts:["Opens window","ok"],extends:["Extends window","ok"],"too-short":["Not counted, too short","neutral"],
-  excluded:["Not counted (busy, failed)","neutral"],reopens:["Reopens window","ok"],"after-window":["Not counted, window closed","neutral"],
-  "before-completed":["Not counted, before a completed call","neutral"],"no-date":["No call date","bad"]};
-function extendLen(c){const f=S.settings.extendField;return f==="duration"?c.dur:f==="span"?(c.start&&c.end?(c.end-c.start)/1000:null):c.ring;}
-/* Order window: a completed call opens a window of N days. Any completed call, or a no-answer call longer than the
-   threshold, that happens while the window is open pushes the end to that call + N days. Busy/failed never count. */
+const ROLE={qualifies:["Completed: can qualify a later order","ok"],noanswer:["No answer: not counted","neutral"],
+  excluded:["Not counted (busy, failed)","neutral"],"no-date":["No call date","bad"]};
+/* Regular orders: each completed call by the ticket's own agent lets an order placed up to N days after it count (N in Settings, default 2, exact time).
+   Calls never extend or reopen this period; each order is checked against the latest completed call before it (see computeOrders). */
 function buildWindows(list){
-  const N=S.settings.windowDays*864e5,thr=S.settings.extendSecs,wins=[];let cur=null;
-  /* elapsed: counts until N+1 full days have passed since the call ("7 days, as long as it's not 8");
-     cal: to the end of calendar day D+N (UAE time); hours: exactly N×24 hours. */
-  const endOf=t=>{const m=S.settings.windowMode;return m==="cal"?Math.floor(t/864e5)*864e5+N+864e5-1:m==="hours"?t+N:t+N+864e5-1;};
+  const N=S.settings.regWindowDays*864e5,wins=[];
   list.forEach(c=>{
     if(!c.start){c.role="no-date";return;}
-    const t=c.start.getTime(),open=cur&&t<=cur.end;
-    if(c.answered){if(open){cur.end=Math.max(cur.end,endOf(t));cur.ext++;cur.completed++;c.role="extends";}else{cur={start:t,end:endOf(t),completed:1,ext:0};wins.push(cur);c.role="starts";}return;}
-    if(c.noAnswer){const len=extendLen(c);
-      if(len==null||len<=thr){c.role="too-short";return;}
-      if(open){cur.end=Math.max(cur.end,endOf(t));cur.ext++;c.role="extends";}
-      else if(cur){cur={start:t,end:endOf(t),completed:0,ext:0,reopened:true};wins.push(cur);c.role="reopens";}
-      else c.role="before-completed";return;}
-    c.role="excluded";
+    if(c.answered){const t=c.start.getTime();wins.push({start:t,end:t+N});c.role="qualifies";return;}
+    c.role=c.noAnswer?"noanswer":"excluded";
   });
   return wins;
 }
@@ -587,6 +599,7 @@ function compute(){
   if(S.files.items)delete S.files.items._all;
   const F=S.files.fresh,M=S.files.maqsam;
   if(!F||!M){S.results=null;return;}
+  if(S.files.coupons&&!S.salesCodes){S.results=null;return;}
   const fm=F.colmap,mm=M.colmap,g=(r,i)=>i==null?"":r[i];
   const maqToFresh=new Map();
   S.mapping.forEach(m=>{const a=normKey(m.maqsam),b=normKey(m.freshdesk);if(a&&b)maqToFresh.set(a,b);});
@@ -630,7 +643,7 @@ function compute(){
   const groups=[...gm.values()].map(gr=>{gr.calls.sort(byStart);const ans=gr.calls.filter(c=>c.answered);const ahts=ans.map(c=>c.aht).filter(x=>x!=null);
     gr.answered=ans.length;gr.notAnswered=gr.calls.length-ans.length;gr.first=gr.calls[0].start;gr.last=gr.calls[gr.calls.length-1].start;
     gr.totalAht=ahts.length?ahts.reduce((a,b)=>a+b,0):null;gr.avgAht=ahts.length?gr.totalAht/ahts.length:null;gr.ticketIds=[...gr.ids];
-    gr.windows=buildWindows(gr.calls);gr.extended=gr.windows.reduce((a,w)=>a+w.ext,0);return gr;})
+    gr.windows=buildWindows(gr.calls);return gr;})
     .sort((a,b)=>b.calls.length-a.calls.length||((b.last?b.last.getTime():0)-(a.last?a.last.getTime():0)));
 
   const kpi={answered:0,unanswered:0,"other-agent":0,nocall:0,"agent-unmapped":0,"bad-phone":0,withWindow:0};
@@ -652,7 +665,7 @@ function compute(){
   const ansAhts=linkedCalls.filter(c=>c.answered&&c.aht!=null).map(c=>c.aht);
   kpi.linkedCalls=linkedCalls.length;kpi.totalCalls=calls.length;kpi.unmappedCalls=calls.filter(c=>!c.agentKey).length;
   kpi.repeatPairs=groups.filter(g=>g.calls.length>1).length;kpi.pairs=groups.length;
-  kpi.pairsWithWindow=groups.filter(g=>g.windows.length).length;kpi.pairsExtended=groups.filter(g=>g.extended>0).length;
+  kpi.pairsWithWindow=groups.filter(g=>g.windows.length).length;
   kpi.avgAht=ansAhts.length?ansAhts.reduce((a,b)=>a+b,0)/ansAhts.length:null;
 
   const am=new Map();
@@ -716,7 +729,7 @@ function renderSteps(){
     analysis:R&&R.orders?"Sales by day, region and agent":"Needs Magento orders too",
     coupons:R&&R.coupons?`${plural(R.coupons.k.credited,"order")} counted`:"Needs the admin and coupon file",
     orders:R&&R.orders?`${plural(R.orders.k.validated,"ticket")} with a validated sale`:"Needs Magento orders too",
-    settings:`${st.windowDays}-day window, all times in UAE time`};
+    settings:`${st.regWindowDays}-day rule, ${st.csWindowDays} days for CS codes, UAE time`};
   const nav=$("#steps");
   if(nav.children.length===TABS.length){TABS.forEach(([k],i)=>{const btn=nav.children[i];btn.setAttribute("aria-selected",S.tab===k);btn.querySelector(".s").textContent=subs[k];});return;}
   nav.innerHTML=TABS.map(([k,l],i)=>`<button role="tab" aria-selected="${S.tab===k}" data-tab="${k}" class="${k==="settings"?"settings-tab":""}"><span class="n">${k==="settings"?GEAR:i+1}</span><span><span class="t">${l}</span><span class="s">${esc(subs[k])}</span></span></button>`).join("");
@@ -744,7 +757,7 @@ $("#modes").innerHTML = modes
   an.innerHTML=m==="analysis"?`<button class="atab" data-atab="analysis" aria-selected="${S.tab==="analysis"}">Sales analysis</button><button class="atab" data-atab="products" aria-selected="${S.tab==="products"}">Products &amp; SKUs</button><div class="anav-secs">${secs.map(([id,l])=>`<button data-jump="${id}">${l}</button>`).join("")}</div>`:"";
   const T=TABS.find(x=>x[0]===S.tab);
   $("#pageTitle").textContent=m==="analysis"?(S.tab==="products"?"Products & SKUs":"Sales analysis"):T?T[1]:"CS Sales validation";
-  $("#pageSub").textContent=m==="analysis"?(S.tab==="products"?"Top SKUs, brands, categories and destinations in the validated orders.":"Final validated sales by day, region and agent."):({upload:"Drop your exports to start.",mapping:"Link Maqsam agent names to Freshdesk names.",tickets:"Step 1: link calls to tickets.",groups:"Step 2: repeat calls and order windows.",orders:"Step 3: find the orders for each ticket.",coupons:"Step 4: admin and coupon orders.",check:"Orders where tickets from different agents were eligible.",final:"Every validated ticket and order after the full validation, ready to export.",manual:"Unmatched admin and coupon orders, and sales you validate by hand.",settings:"Rules, statuses, currencies and time zones."}[S.tab]||"");
+  $("#pageSub").textContent=m==="analysis"?(S.tab==="products"?"Top SKUs, brands, categories and destinations in the validated orders.":"Final validated sales by day, region and agent."):({upload:"Drop your exports to start.",mapping:"Link Maqsam agent names to Freshdesk names.",tickets:"Step 1: link calls to tickets.",groups:"Step 2: repeat calls and completed calls.",orders:"Step 3: find the orders for each ticket.",coupons:"Step 4: admin and coupon orders.",check:"Orders where tickets from different agents were eligible.",final:"Every validated ticket and order after the full validation, ready to export.",manual:"Unmatched admin and coupon orders, and sales you validate by hand.",settings:"Rules, statuses, currencies and time zones."}[S.tab]||"");
   const nf=FILE_ORDER.filter(k=>S.files[k]).length;
   $("#sideFoot").innerHTML=`${nf} of ${FILE_ORDER.length} files loaded. Files stay in this browser only.`;
 }
@@ -783,6 +796,9 @@ function render(){
   renderModes();
   renderSteps();renderDatalists();renderScope();
   const v=$("#view");
+  /* Without the shared Sales/CS codes, result tabs show an error instead of results (published results in Analysis still show). */
+  const cp=isAdmin()&&S.files.coupons&&!(S.mode==="analysis"&&S.snapshot)?salesCodesProblem():"";
+  if(cp&&!["upload","mapping","settings"].includes(S.tab)){v.innerHTML=`<section class="panel"><div class="panel-head"><h2>Sales/CS codes not loaded</h2><p>${esc(cp)}</p></div>${S.salesCodesLoading?"":`<div class="toolbar"><button class="btn primary" data-act="salescodes-retry">Retry</button></div>`}</section>`;return;}
   if(S.tab==="upload")v.innerHTML=viewUpload();
   else if(S.tab==="mapping")v.innerHTML=viewMapping();
   else if(S.tab==="tickets"){v.innerHTML=viewTickets();if(S.results)renderTicketTable();}
@@ -801,22 +817,18 @@ function viewSettings(){
   const tzSel=k=>`<select class="field" data-tz="${k}" id="tz-${k}">${TZS.map(([v,l])=>`<option value="${v}" ${st.tz[k]===v?"selected":""}>${l}</option>`).join("")}</select>`;
   return `<section class="panel"><div class="panel-head"><h2>Order window rules</h2><p>Used to decide how long after a call an order still counts for the agent. Changes apply immediately and are kept between visits.</p></div>
     <div class="form">
-      <label for="set-days">Order window length</label>
-      <div class="inline"><input class="field num-in" id="set-days" type="number" min="1" max="90" step="1" value="${st.windowDays}"> <span>days after a completed call</span></div>
-      <span class="lbl">Count the days as</span>
-      <div class="inline"><select class="field" id="set-cal"><option value="elapsed" ${st.windowMode==="elapsed"?"selected":""}>Until ${st.windowDays+1} full days have passed (${st.windowDays} days, as long as it’s not ${st.windowDays+1})</option><option value="cal" ${st.windowMode==="cal"?"selected":""}>Calendar days (any time up to the end of day ${st.windowDays})</option><option value="hours" ${st.windowMode==="hours"?"selected":""}>Exact hours (${st.windowDays*24} hours from the call)</option></select></div>
-      <label for="set-before">An order can be placed up to</label>
-      <div class="inline"><input class="field num-in" id="set-before" type="number" min="0" max="30" step="1" value="${st.orderBeforeDays}"> <span>days before the ticket was created</span></div>
+      <label for="set-regdays">Regular orders count when placed within</label>
+      <div class="inline"><input class="field num-in" id="set-regdays" type="number" min="1" max="90" step="1" value="${st.regWindowDays}"> <span>days (exact time) after the ticket owner’s latest completed call</span></div>
       <label for="set-csdays">CS code orders count when placed within</label>
-      <div class="inline"><input class="field num-in" id="set-csdays" type="number" min="1" max="90" step="1" value="${st.csWindowDays}"> <span>days of the customer’s last completed call by a CS Sales agent (days counted as above)</span></div>
+      <div class="inline"><input class="field num-in" id="set-csdays" type="number" min="1" max="90" step="1" value="${st.csWindowDays}"> <span>days of the customer’s last completed call by a CS Sales agent</span></div>
+      <span class="lbl">CS code days are counted as</span>
+      <div class="inline"><select class="field" id="set-cal"><option value="elapsed" ${st.windowMode==="elapsed"?"selected":""}>Until ${st.csWindowDays+1} full days have passed (${st.csWindowDays} days, as long as it’s not ${st.csWindowDays+1})</option><option value="cal" ${st.windowMode==="cal"?"selected":""}>Calendar days (any time up to the end of day ${st.csWindowDays})</option><option value="hours" ${st.windowMode==="hours"?"selected":""}>Exact hours (${st.csWindowDays*24} hours from the call)</option></select></div>
       <span class="lbl">Later orders on the same ticket</span>
       <label class="toggle"><input type="checkbox" id="set-repeat" ${st.countRepeat?"checked":""}> Count them when a new completed call came before each one</label>
-      <label for="set-secs">A no-answer call extends the window when</label>
-      <div class="inline"><select class="field" id="set-field"><option value="ringing" ${st.extendField==="ringing"?"selected":""}>Total ringing time</option><option value="duration" ${st.extendField==="duration"?"selected":""}>Call duration</option><option value="span" ${st.extendField==="span"?"selected":""}>Start to end time</option></select> <span>is above</span> <input class="field num-in" id="set-secs" type="number" min="0" max="600" step="1" value="${st.extendSecs}"> <span>seconds</span></div>
     </div>
     <div class="rules">
-      <p><strong>How the window works.</strong> A completed call opens a ${st.windowDays}-day window for that customer and agent. While the window is open, any later completed call, or a no-answer call above ${st.extendSecs} seconds, pushes the end to ${st.windowDays} days after that call. Busy and failed calls never count. After the window closes, a new completed call, or a no-answer call above ${st.extendSecs} seconds, opens a new ${st.windowDays}-day window. No-answer calls before the first completed call don’t count.</p>
-      <p class="muted small">Maqsam’s call duration is 0:00 on every no-answer call, so ringing time is the measure that can actually pass the threshold.</p>
+      <p><strong>Regular orders.</strong> Each order found for a ticket is checked against the latest completed call by the ticket’s own agent before the order, and counts when it’s placed no more than ${plural(st.regWindowDays,"day")} after that call. Calls by other agents, and no-answer, busy and failed calls, never qualify an order, and calls don’t extend or reopen the period. Orders placed before the ticket was created, and orders with a zero value, are Not CS Sales.</p>
+      <p><strong>CS code orders.</strong> Credited to the CS Sales agent who made the customer’s last completed call before the order, when the order is placed within ${plural(st.csWindowDays,"day")} of that call; otherwise Not CS Sales.</p>
     </div></section>
     <section class="panel"><div class="panel-head"><h2>Currency conversion to USD</h2><p>GMV is shown in US dollars. Each order’s grand total is divided by the rate for its currency.</p></div>
       <div class="statuses">${(()=>{const inFile=new Map();const M=S.files.magento;if(M&&M.colmap.currency!=null)M.rows.forEach(r=>{const c=str(r[M.colmap.currency]).toUpperCase();if(c)inFile.set(c,(inFile.get(c)||0)+1);});
@@ -828,14 +840,19 @@ function viewSettings(){
         return names.filter(n=>{const k=initKey(n);if(seen.has(k))return false;seen.add(k);return true;}).sort((a,b)=>(m.get(b)||0)-(m.get(a)||0)||a.localeCompare(b))
           .map(n=>`<label class="toggle"><input type="checkbox" data-init="${esc(n)}" ${isExcludedInit(n)?"":"checked"}> ${esc(n)} <span class="muted small">${m.has(n)?m.get(n).toLocaleString()+" tickets":"not in file"}</span></label>`).join("");})()}</div>
       ${S.files.fresh?"":`<p class="muted small" style="margin:10px 0 0">Upload the Freshdesk export to see every ticket type in your file.</p>`}</section>
-    <section class="panel"><div class="panel-head"><h2>Coupon codes counted for agents</h2><p>Coupon orders with a ticked code are CS code orders: credited to the CS Sales agent who made the customer’s last completed call before the order, when the order is placed within ${plural(st.csWindowDays,"day")} of that call. Orders with only unticked codes aren’t credited to any agent; they still count in the team total, on the “Team, no ticket” line. Admin orders are always counted.</p></div>
-      <div class="statuses">${(()=>{const m=couponCodesInFile();const names=[...new Set([...m.keys(),...st.excludedCoupons.map(x=>x.toUpperCase())])].sort((a,b)=>(m.get(b)||0)-(m.get(a)||0)||a.localeCompare(b));
-        return names.filter(n=>!isNonSalesCoupon(n)).length?names.filter(n=>!isNonSalesCoupon(n)).map(n=>`<label class="toggle"><input type="checkbox" data-coupon="${esc(n)}" ${isExcludedCoupon(n)?"":"checked"}> ${esc(n)} <span class="muted small">${m.has(n)?m.get(n).toLocaleString()+" orders":"not in file"}</span></label>`).join(""):"";})()}</div>
+    <section class="panel"><div class="panel-head"><h2>Sales/CS codes</h2><p>Coupon orders with a ticked code are CS code orders: credited to the CS Sales agent who made the customer’s last completed call before the order, when the order is placed within ${plural(st.csWindowDays,"day")} of that call; otherwise the order is Not CS Sales. Coupon orders with an unticked code, or no code, aren’t credited to any agent; they still count in the team total, on the “Team, no ticket” line. Admin orders are always counted. These aren’t the campaign exclusion lists below.</p></div>
+      ${!S.salesCodes?`<div class="empty">${esc(salesCodesProblem())}</div>${S.salesCodesLoading?"":`<div class="toolbar"><button class="btn primary" data-act="salescodes-retry">Retry</button></div>`}`:`<p class="muted small" style="margin:0 0 8px">Shared by every user: a change here applies to everyone. Only Admin_Analyst users can change it.</p><div class="statuses">${(()=>{const m=couponCodesInFile();const listed=S.salesCodes.map(x=>String(x.code).toUpperCase());
+        const names=[...listed,...[...m.keys()].filter(n=>!listed.includes(n)&&!isNonSalesCoupon(n)).sort((a,b)=>(m.get(b)||0)-(m.get(a)||0)||a.localeCompare(b))];
+        return names.map(n=>`<label class="toggle"><input type="checkbox" data-salescode="${esc(n)}" ${isSalesCode(n)?"checked":""}> ${esc(n)} <span class="muted small">${m.has(n)?m.get(n).toLocaleString()+" orders":"not in file"}${listed.includes(n)?"":" · not on the list yet"}${campaignOf(n)?" · also a "+esc(campaignOf(n))+" code: Not CS Sales":""}${isNonSalesCoupon(n)?" · non-sales code":""}</span></label>`).join("");})()}</div>
+      <div class="review-row" style="margin-top:10px"><input class="field" id="newSalesCode" placeholder="New Sales/CS code" aria-label="New Sales/CS code"><button class="btn" data-act="salescode-add" aria-label="Add Sales/CS code" title="Add code">+</button></div>`}
       <h3 class="sub" style="margin:14px 0 6px">Non-CS Sales agents only</h3>
       <div class="statuses">${(()=>{const m=couponCodesInFile();const names=[...new Set([...m.keys(),...(st.nonSalesCoupons||[]).map(x=>x.toUpperCase())])].sort((a,b)=>(m.get(b)||0)-(m.get(a)||0)||a.localeCompare(b));
         return names.map(n=>`<label class="toggle"><input type="checkbox" data-nscoupon="${esc(n)}" ${isNonSalesCoupon(n)?"checked":""}> ${esc(n)} <span class="muted small">${m.has(n)?m.get(n).toLocaleString()+" orders":"not in file"}</span></label>`).join("");})()}</div>
       <p class="muted small" style="margin:6px 0 0">Ticked codes count only for agents who aren’t CS Sales agents (not in the agent mapping), on the customer’s latest ticket with such an agent, and move out of the list above. With no such ticket they go to the customer’s latest CS Sales ticket; with no ticket at all, to Manual validation.</p>
       ${S.files.coupons?"":`<p class="muted small" style="margin:10px 0 0">Upload the admin and coupon workbook to see every coupon code.</p>`}</section>
+    <section class="panel"><div class="panel-head"><h2>Campaign codes: Not CS Sales</h2><p>Orders with any of these coupon codes are Not CS Sales, whatever the calls or tickets. The uploaded files don’t say which codes belong to Influencer, Agency, Marketing or CRM campaigns, so list them here, one per line.</p></div>
+      <div class="form">${CAMPAIGN_TYPES.map(k=>`<label for="set-camp-${k}">${k} codes</label><textarea class="field" id="set-camp-${k}" data-camp="${k}" rows="2" style="min-height:52px">${esc(((st.campaignCodes||{})[k]||[]).join("\n"))}</textarea>`).join("")}</div>
+      ${(()=>{if(!S.files.coupons)return "";const hit=[...couponCodesInFile().keys()].filter(c=>campaignOf(c));return `<p class="muted small" style="margin:10px 0 0">${hit.length?`Codes in the current file on these lists: ${esc(hit.join(", "))}.`:"No code in the current file is on these lists."}</p>`;})()}</section>
     <section class="panel"><div class="panel-head"><h2>Not CS Sales: left out completely</h2><p>Tickets and calls by these people, and every admin order they placed, are left out of validation and of every total, including the team line. Orders for these customer emails are left out the same way. One per line.</p></div>
       <div class="form">
         <label for="set-expeople">People</label><textarea class="field" id="set-expeople" rows="3" style="min-height:70px">${esc((st.excludedPeople||[]).join("\n"))}</textarea>
@@ -869,7 +886,7 @@ function readAs(type,v,src){
     case "date":{const d=parseDate(v,src);if(!d)return "Not read as a date";const tz=S.settings.tz[src];return fmtDate(d)+" UAE"+(tz&&tz!=="Asia/Dubai"?" (from "+tzLabel(tz).split(" (")[0]+")":"");}
     case "secs":{const s=parseSeconds(v);return s==null?"Not read as a time":fmtSecs(s)+" (m:ss)";}
     case "phone":{const k=phoneKeys(v);return k.length?"Matched on …"+k.join(", …"):"No valid number";}
-    case "state":return isAnswered(v,"")?"Counts as completed":NO_ANSWER_RE.test(String(v))?"No answer: can extend a window if long enough":"Not counted";
+    case "state":return isAnswered(v,"")?"Counts as completed":"Not counted";
     case "mname":{const m=S.mapping.find(x=>normKey(x.maqsam)===normKey(v));return m?"Freshdesk: "+m.freshdesk:"Not in mapping yet";}
     case "fname":{const m=S.mapping.find(x=>normKey(x.freshdesk)===normKey(v));return m?"Maqsam: "+m.maqsam:"Not in mapping yet";}
     default:return "";
@@ -958,7 +975,7 @@ function recLink(u){return /^https?:\/\//i.test(u)?`<a href="${esc(u)}" target="
 function winRange(w){return `${fmtShort(new Date(w.start))} → ${fmtShort(new Date(w.end))}`;}
 function winText(ws){if(!ws||!ws.length)return "";return winRange(ws[ws.length-1])+(ws.length>1?` (+${ws.length-1} earlier)`:"");}
 function winCell(ws){return ws&&ws.length?`<span class="nowrap">${esc(winText(ws))}</span>`:'<span class="muted">No completed call</span>';}
-function roleLabel(c){const r=ROLE[c.role];if(!r)return "";let l=r[0];if(c.role==="too-short")l=`Not counted, ${S.settings.extendSecs}s or less`;return `<span class="pill ${r[1]}">${esc(l)}</span>`;}
+function roleLabel(c){const r=ROLE[c.role];if(!r)return "";let l=r[0];if(c.role==="qualifies")l=`Completed: orders up to ${plural(S.settings.regWindowDays,"day")} later can count`;return `<span class="pill ${r[1]}">${esc(l)}</span>`;}
 function callRows(list,ticketDate,other){
   return list.map(c=>`<tr><td class="nowrap">${esc(c.id)}</td><td class="nowrap">${esc(c.agent)}${other?' <span class="pill info">Other agent</span>':""}</td><td class="nowrap">${esc(fmtDate(c.start))}</td>${ticketDate!==undefined?`<td class="nowrap">${esc(relDay(c.start,ticketDate))}</td>`:""}<td><span class="pill ${c.answered?"ok":"warn"}">${esc(c.state)}</span></td><td class="num">${fmtSecs(c.ring)}</td><td class="num">${fmtSecs(c.dur)}</td><td class="num">${fmtSecs(c.acw)}</td><td class="num">${fmtSecs(c.aht)}</td><td>${other?'<span class="muted">—</span>':roleLabel(c)}</td><td>${recLink(c.rec)}</td></tr>`).join("");
 }
@@ -1009,11 +1026,10 @@ function renderTicketTable(){
 function viewGroups(){
   const R=S.results;if(!R)return emptyNeed();const k=R.kpi,u=S.ui.g,st=S.settings;
   const agentList=[...new Set(R.groups.map(g=>g.agent))].sort();
-  return `<section class="panel"><div class="panel-head"><h2>Step 2: repeat calls and order windows</h2><p>Linked calls grouped by customer and agent. A completed call opens a ${st.windowDays}-day order window; later completed calls, or no-answer calls with ringing above ${st.extendSecs} seconds, extend it while it’s open or reopen it after it closes. AHT is call duration plus ACW on completed calls. Rules are on the Settings tab.</p></div>
+  return `<section class="panel"><div class="panel-head"><h2>Step 2: repeat calls</h2><p>Linked calls grouped by customer and agent. Each completed call lets a regular order placed up to ${plural(st.regWindowDays,"day")} after it count; calls don’t extend or reopen this period, and no-answer, busy and failed calls never count. AHT is call duration plus ACW on completed calls. Rules are on the Settings tab.</p></div>
     <div class="tiles">
       <div class="tile plum"><div class="v">${k.pairs.toLocaleString()}</div><div class="l">Customer and agent pairs</div></div>
-      <div class="tile ok"><div class="v">${k.pairsWithWindow.toLocaleString()}</div><div class="l">With an order window</div></div>
-      <div class="tile info"><div class="v">${k.pairsExtended.toLocaleString()}</div><div class="l">Window extended at least once</div></div>
+      <div class="tile ok"><div class="v">${k.pairsWithWindow.toLocaleString()}</div><div class="l">With a completed call</div></div>
       <div class="tile warn"><div class="v">${k.repeatPairs.toLocaleString()}</div><div class="l">Called more than once</div></div>
       <div class="tile plum"><div class="v">${fmtSecs(k.avgAht)}</div><div class="l">AHT per completed call</div></div></div>
     <div class="toolbar"><div class="grow"><input class="field" id="gq" type="search" placeholder="Search phone or ticket ID" value="${esc(u.q)}" aria-label="Search customers"></div>
@@ -1030,10 +1046,10 @@ function renderGroupTable(){
     const chips=g.calls.slice(0,4).map(c=>`<span class="pill ${c.answered?"ok":"warn"}" title="${esc(c.state)}">${esc(fmtShort(c.start))}</span>`).join("")+(g.calls.length>4?`<span class="pill neutral">+${g.calls.length-4}</span>`:"");
     let html=`<tr class="row ${open?"open":""}" data-act="toggle-group" data-key="${esc(g.key)}"><td><button class="caret" data-act="toggle-group" data-key="${esc(g.key)}" aria-expanded="${open}" aria-label="Show calls to ${esc(g.phone)}">${CARET}</button></td>
       <td class="nowrap">${esc(g.phone)}</td><td class="nowrap">${esc(g.agent)}</td><td>${esc(g.ticketIds.join(", "))}</td><td class="num">${g.calls.length}</td><td class="num">${g.answered}</td><td class="num">${g.notAnswered}</td>
-      <td>${winCell(g.windows)}</td><td class="num">${g.extended}</td><td class="num">${fmtSecs(g.totalAht)}</td><td class="num">${fmtSecs(g.avgAht)}</td><td><div class="chips">${chips}</div></td></tr>`;
+      <td>${winCell(g.windows)}</td><td class="num">${fmtSecs(g.totalAht)}</td><td class="num">${fmtSecs(g.avgAht)}</td><td><div class="chips">${chips}</div></td></tr>`;
     if(open)html+=`<tr class="detail"><td colspan="12"><div class="tbl"><table>${CALL_HEAD(false)}<tbody>${callRows(g.calls,undefined,false)}</tbody></table></div></td></tr>`;
     return html;}).join("");
-  $("#groupTable").innerHTML=`<div class="tbl"><table><thead><tr><th><span class="small">&nbsp;</span></th><th>Customer phone</th><th>Agent</th><th>Tickets</th><th class="num">Calls</th><th class="num">Completed</th><th class="num">Not completed</th><th>Order window (UAE)</th><th class="num">Extensions</th><th class="num">Total AHT</th><th class="num">Avg AHT</th><th>Calls (green = completed)</th></tr></thead><tbody>${body||`<tr><td colspan="12" class="empty">${u.repeat?"No customer was called more than once by the same agent.":"No calls match these filters."}</td></tr>`}</tbody></table></div>
+  $("#groupTable").innerHTML=`<div class="tbl"><table><thead><tr><th><span class="small">&nbsp;</span></th><th>Customer phone</th><th>Agent</th><th>Tickets</th><th class="num">Calls</th><th class="num">Completed</th><th class="num">Not completed</th><th>Last completed call → regular orders count until (UAE)</th><th class="num">Total AHT</th><th class="num">Avg AHT</th><th>Calls (green = completed)</th></tr></thead><tbody>${body||`<tr><td colspan="12" class="empty">${u.repeat?"No customer was called more than once by the same agent.":"No calls match these filters."}</td></tr>`}</tbody></table></div>
     <div class="more"><span>Showing ${list.length.toLocaleString()} of ${plural(total,"customer")}</span>${total>list.length?`<button class="btn" data-act="more-groups">Show 150 more</button>`:""}</div>`;
 }
 
@@ -1043,10 +1059,11 @@ const normEmail=v=>String(v==null?"":v).trim().toLowerCase();
 function parseMoney(v){if(typeof v==="number")return v;const n=parseFloat(String(v==null?"":v).replace(/[^0-9.\-]/g,""));return isNaN(n)?null:n;}
 const ORDER_STATUS={validated:{label:"Sale validated",cls:"ok"},unsuccessful:{label:"Order located, status not counted",cls:"warn"},outside:{label:"Order found, outside the rules",cls:"warn"},
   noorder:{label:"No order found",cls:"bad"},"no-completed":{label:"No completed call",cls:"neutral"}};
-function reasonLabel(r){return {"before-call":"Before the first completed call","before-ticket":`More than ${plural(S.settings.orderBeforeDays,"day")} before the ticket`,
-  "outside-window":"Outside the order window","no-new-call":"No new completed call since the previous order","no-date":"No purchase date","no-call":"No completed call on this ticket","first-only":"Only the first order is counted","excluded-status":"Status not counted"}[r]||"";}
+function reasonLabel(r){return {"before-call":"Before the first completed call","before-ticket":"Not CS Sales: placed before the ticket was created",
+  "outside-window":`Not CS Sales: more than ${plural(S.settings.regWindowDays,"day")} after the last completed call`,"zero-value":"Not CS Sales: order value is zero","no-new-call":"No new completed call since the previous order","no-date":"No purchase date","no-call":"No completed call on this ticket","first-only":"Only the first order is counted","excluded-status":"Status not counted"}[r]||"";}
 const isExcludedStatus=st=>{const v=String(st||"").trim().toLowerCase();return !!v&&S.settings.excludedStatuses.some(x=>x.trim().toLowerCase()===v);};
 function magentoStatuses(){const M=S.files.magento,m=new Map();if(!M||M.colmap.status==null)return m;M.rows.forEach(r=>{const v=str(r[M.colmap.status]);if(v)m.set(v,(m.get(v)||0)+1);});return m;}
+const isZeroOrder=o=>!!o&&o.total===0;
 const CANCEL_RE=/cancel|closed|refund|fail|fraud|reject/i;
 function computeOrders(tickets){
   const Mg=S.files.magento,mc=Mg.colmap,g=(r,i)=>i==null?"":r[i];
@@ -1062,23 +1079,25 @@ function computeOrders(tickets){
   const C=S.files.carrier;
   if(C){const cc=C.colmap;C.rows.forEach(r=>{const k=normOid(g(r,cc.orderNumber));if(!k)return;carrierRows++;const o=byId.get(k);if(!o)return;carrierMatched++;
     phoneKeys(g(r,cc.phone)).forEach(pk=>{let s=byPhone.get(pk);if(!s){s=new Set();byPhone.set(pk,s);}s.add(o);});});}
-  const beforeMs=S.settings.orderBeforeDays*864e5;
+  const regMs=S.settings.regWindowDays*864e5;
   tickets.forEach(t=>{
     let cands=[],via="";const em=normEmail(t.email);
     if(em&&byEmail.has(em)){cands=byEmail.get(em).slice();via="email";}
     else{const set=new Set();t.phoneKeys.forEach(pk=>(byPhone.get(pk)||[]).forEach(o=>set.add(o)));if(set.size){cands=[...set];via="phone";}}
     cands.sort((a,b)=>(a.date?a.date.getTime():Infinity)-(b.date?b.date.getTime():Infinity));
     const completed=t.calls.filter(c=>c.answered&&c.start).map(c=>c.start.getTime()).sort((a,b)=>a-b);
-    const floor=t.created?t.created.getTime()-beforeMs:-Infinity;
+    const floor=t.created?t.created.getTime():-Infinity;
     let last=null;
     t.via=via;
     t.orders=cands.map(o=>{let reason=null;
       if(!o.date)reason="no-date";
-      else{const d=o.date.getTime();
-        if(!completed.length)reason="no-call";
-        else if(d<completed[0])reason="before-call";
+      else{const d=o.date.getTime();const lastCall=completed.filter(c=>c<d).pop();
+        /* Regular orders: latest completed call by the ticket's own agent strictly before the order; no more than N days (exact time) before it. */
+        if(isZeroOrder(o))reason="zero-value";
+        else if(!completed.length)reason="no-call";
+        else if(lastCall==null)reason="before-call";
         else if(d<floor)reason="before-ticket";
-        else if(!t.windows.some(w=>d>=w.start&&d<=w.end))reason="outside-window";
+        else if(d-lastCall>regMs)reason="outside-window";
         else if(isExcludedStatus(o.status))reason="excluded-status";
         else if(last!=null&&!S.settings.countRepeat)reason="first-only";
         else if(last!=null&&!completed.some(c=>c>last&&c<d))reason="no-new-call";
@@ -1122,7 +1141,7 @@ function viewOrders(){
   if(k.noRate.length)notes.push(`Counted orders in ${k.noRate.join(", ")} aren’t in the GMV because there’s no conversion rate for them on the Settings tab`);
   if(k.undated)notes.push(`${plural(k.undated,"Magento order")} with no readable purchase date`);
   if(S.files.carrier)notes.push(`${k.carrierMatched.toLocaleString()} of ${plural(k.carrierRows,"Carrier Hub row")} matched a Magento order number`);
-  return `<section class="panel"><div class="panel-head"><h2>Step 3: orders</h2><p>For each ticket, orders are found by the ticket’s email in Magento. If the email has no orders at all, the ticket’s phone is looked up in Carrier Hub to find the order. An order counts when it’s placed after a completed call, inside the ${st.windowDays}-day order window, and no more than ${plural(st.orderBeforeDays,"day")} before the ticket. ${st.countRepeat?"A second order counts only if a new completed call came between the two orders.":"Only the first counted order per ticket is kept; later orders are left out."} Magento times are converted to UAE time.</p></div>
+  return `<section class="panel"><div class="panel-head"><h2>Step 3: orders</h2><p>For each ticket, orders are found by the ticket’s email in Magento. If the email has no orders at all, the ticket’s phone is looked up in Carrier Hub to find the order. Each order is checked on its own: it counts when it’s placed no more than ${plural(st.regWindowDays,"day")} after the latest completed call by the ticket’s own agent. Orders placed more than ${plural(st.regWindowDays,"day")} after that call, before the ticket was created, or with a zero value are Not CS Sales. ${st.countRepeat?"A second order counts only if a new completed call came between the two orders.":"Only the first counted order per ticket is kept; later orders are left out."} Magento times are converted to UAE time.</p></div>
     <div class="tiles">
       <div class="tile ok"><div class="v">${k.validated.toLocaleString()}</div><div class="l">Tickets with a validated sale</div></div>
       <div class="tile plum"><div class="v">${k.unique.toLocaleString()}</div><div class="l">Orders counted</div></div>
@@ -1172,9 +1191,13 @@ const PART_FIELDS={
   coupon:[["orderId","Order number",["ordernumber","orderid","order","incrementid"]],["code","Coupon code",["couponcode","coupon"]],["email","Customer email",["customeremail","email"]],
     ["status","Status",["status","state"]],["date","Order date",["orderdateutc","orderdate","purchasedate","createdat"]],["total","Grand total",["grandtotal"]],
     ["currency","Currency",["currency"]],["usd","Order total USD",["ordertotalusdnotrevenue","ordertotalusd","usd"]]]};
-const PRIO_STATUS={credited:{label:"Counted",cls:"ok"},placeroff:{label:"Placed by someone not mapped to an agent",cls:"info"},codeoff:{label:"Code not counted for agents",cls:"info"},noticket:{label:"No ticket for this email",cls:"bad"},nosales:{label:"Non-sales coupon with no ticket",cls:"bad"},
+const PRIO_STATUS={credited:{label:"Counted",cls:"ok"},placeroff:{label:"Placed by someone not mapped to an agent",cls:"info"},codeoff:{label:"Not a ticked Sales/CS code",cls:"info"},noticket:{label:"No ticket for this email",cls:"bad"},nosales:{label:"Non-sales coupon with no ticket",cls:"bad"},
   status:{label:"Status not counted",cls:"warn"},month:{label:"Outside the validated months",cls:"neutral"},
-  nocall:{get label(){return `No completed call within ${plural(S.settings.csWindowDays,"day")}`;},cls:"bad"}};
+  nocall:{get label(){return `Not CS Sales: no completed call within ${plural(S.settings.csWindowDays,"day")} before the order`;},cls:"neutral"},
+  nophone:{label:"No customer phone to check the calls",cls:"bad"},
+  zero:{label:"Not CS Sales: order value is zero",cls:"neutral"},
+  campaign:{label:"Not CS Sales: Influencer, Agency, Marketing or CRM code",cls:"neutral"},
+  beforeticket:{label:"Not CS Sales: placed before the ticket was created",cls:"neutral"}};
 function sheetRows(wb,name){const ws=wb.Sheets[name];const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:"",raw:true,blankrows:false});
   let h=0,best=-1;for(let i=0;i<Math.min(aoa.length,10);i++){const n=aoa[i].filter(c=>String(c).trim()!=="").length;if(n>best){best=n;h=i;}}
   return{name,headers:(aoa[h]||[]).map(c=>str(c)),rows:aoa.slice(h+1).filter(r=>r.some(c=>String(c).trim()!==""))};}
@@ -1229,22 +1252,30 @@ function computeCoupons(allTickets,O,otherTickets,scopedTickets,calls){
     x.nonSales=!x.src.has("Admin")&&[...x.codes].some(isNonSalesCoupon);x.nsFallback=false;
     if(x.nonSales){const ns=latestIn(nsByEmail.get(x.email),x.date);
       if(ns)x.ticket=ns;else if(x.ticket)x.nsFallback=true;}
-    /* CS code orders (every other coupon): credited to the CS Sales agent who made the customer's last completed call before the order, when the order is
+    /* CS code orders (a ticked Sales/CS code): credited to the CS Sales agent who made the customer's last completed call before the order, when the order is
        placed within the CS code window of that call; on that agent's latest validated ticket for the customer, or with no ticket. Otherwise manual validation. */
-    else if(!x.src.has("Admin")){x.csCode=true;x.lastCall=null;x.lastCallAgent="";x.ticket=null;const d=x.date?x.date.getTime():null;
+    else if(!x.src.has("Admin")&&[...x.codes].some(isSalesCode)){x.csCode=true;x.lastCall=null;x.lastCallAgent="";x.ticket=null;const d=x.date?x.date.getTime():null;
       let tks=scopedByEmail.get(x.email)||[],phones=new Set();tks.forEach(t=>t.phoneKeys.forEach(pk=>phones.add(pk)));x.phoneVia=tks.length?"email":"";
       if(!tks.length&&carrierPhones.has(x.key)){carrierPhones.get(x.key).forEach(pk=>phones.add(pk));x.phoneVia="carrier";
         const st=new Set();phones.forEach(pk=>(scopedByPhone.get(pk)||[]).forEach(t=>st.add(t)));tks=[...st];}
+      x.hasPhone=phones.size>0;
       if(d!=null)phones.forEach(p=>(csCallsByPhone.get(p)||[]).forEach(c=>{const ct=c.start.getTime();if(ct<=d&&(!x.lastCall||ct>x.lastCall.start.getTime()))x.lastCall=c;}));
       if(x.lastCall)x.lastCallAgent=salesName.get(x.lastCall.agentKey)||x.lastCall.agent;
       x.callOk=!!(x.lastCall&&d<=csWindowEnd(x.lastCall.start.getTime()));
       if(x.callOk){const k=x.lastCall.agentKey;
-        const own=tks.filter(t=>t.agentKey===k&&ticketInRange(t,x.date)).sort((a,b)=>(b.created?b.created.getTime():0)-(a.created?a.created.getTime():0))[0];
+        /* That agent's latest ticket for the customer created at or before the order. With none (or only tickets created after the order), it counts with no ticket. */
+        const own=tks.filter(t=>t.agentKey===k&&ticketInRange(t,x.date)&&t.created&&t.created.getTime()<=d).sort((a,b)=>b.created.getTime()-a.created.getTime())[0];
         x.ticket=own||{id:"",agent:x.lastCallAgent,created:null,initiative:"(CS code order, no ticket)",email:x.email,pseudo:true};}}
+    /* Exclusions for every admin and coupon order: zero value (Magento grand total, else the workbook's) and campaign codes. */
+    {const mo0=O.byId.get(x.key);const val=mo0&&mo0.total!=null?mo0.total:x.total!=null?x.total:x.usd;x.zero=val===0;
+      x.campaign=[...x.codes].map(campaignOf).find(Boolean)||"";}
     if(isExcludedStatus(x.status.replace(/_/g," ")))x.result="status";
     else if(!x.date||x.date.getTime()<sc.start||x.date.getTime()>=sc.end)x.result="month";
-    else if(!x.nonSales&&!x.src.has("Admin")&&x.codes.size&&[...x.codes].every(isExcludedCoupon))x.result="codeoff";
+    else if(x.zero)x.result="zero";
+    else if(x.campaign)x.result="campaign";
+    else if(!x.nonSales&&!x.src.has("Admin")&&!x.csCode)x.result="codeoff";
     else if(x.placerOff)x.result="placeroff";
+    else if(x.csCode&&!x.hasPhone)x.result="nophone";
     else if(x.csCode&&!x.callOk)x.result="nocall";
     else if(!x.ticket)x.result=x.nonSales?"nosales":"noticket";else x.result="credited";
     const mo=O.byId.get(x.key);if(mo){if(x.src.has("Coupon"))mo.couponCode=[...x.codes].join(", ")||true;if(x.src.has("Admin"))mo.adminOrder=true;}});
@@ -1276,7 +1307,7 @@ function viewCoupons(){
   const C=R.coupons,k=C.k,u=S.ui.c,st=S.settings;
   const agentRows=C.agents.map(a=>`<tr><td class="nowrap">${esc(a.agent)}</td><td class="num">${a.call}</td><td class="num">${a.admin}</td><td class="num">${a.coupon}</td><td class="num">${a.total}</td><td class="num nowrap">${fmtUSD(a.gmv)}</td></tr>`).join("");
   const opts=Object.entries(PRIO_STATUS).map(([s,d])=>`<option value="${s}" ${u.status===s?"selected":""}>${d.label} (${k[s]})</option>`).join("");
-  return `<section class="panel"><div class="panel-head"><h2>Step 4: admin and coupon orders</h2><p>Admin orders count for the agent who placed them, and non-sales coupon orders (${esc((st.nonSalesCoupons||[]).join(", ")||"none set")}) for the customer’s ticket, with no call or window needed. CS code orders (every other coupon code) count for the CS Sales agent who made the customer’s last completed call before the order, when the order is placed within ${plural(st.csWindowDays,"day")} of that call; the customer’s phone comes from their validated tickets, or from Carrier Hub when the email has no validated ticket. CS code orders without such a call go to Manual validation. If a customer has several orders, all of them count. Canceled and closed orders, and the other statuses not counted, are left out, and the order must be placed in the validated months.</p></div>
+  return `<section class="panel"><div class="panel-head"><h2>Step 4: admin and coupon orders</h2><p>Admin orders count for the agent who placed them, and non-sales coupon orders (${esc((st.nonSalesCoupons||[]).join(", ")||"none set")}) for the customer’s ticket, with no call or window needed. CS code orders (a code ticked under Sales/CS codes in Settings) count for the CS Sales agent who made the customer’s last completed call before the order, when the order is placed within ${plural(st.csWindowDays,"day")} of that call; the customer’s phone comes from their validated tickets, or from Carrier Hub when the email has no validated ticket. Without such a call the order is Not CS Sales; if the customer’s phone can’t be found it goes to Manual validation. Orders with a zero value or an Influencer, Agency, Marketing or CRM code are Not CS Sales. A CS code order whose agent only has tickets created after the order counts with no ticket. If a customer has several orders, all of them count. Canceled and closed orders, and the other statuses not counted, are left out, and the order must be placed in the validated months.</p></div>
     <label class="toggle" style="margin-bottom:14px"><input type="checkbox" id="set-replace" ${st.replaceCallOrders?"checked":""}> When a ticket gets an admin order, remove its other call-matched orders (coupon orders are always added as extra orders)</label>
     <div class="tiles">
       <div class="tile ok"><div class="v">${k.admin.toLocaleString()}</div><div class="l">Admin orders counted</div></div>
@@ -1284,7 +1315,8 @@ function viewCoupons(){
       <div class="tile plum"><div class="v">${fmtUSD(k.prioGmv)}</div><div class="l">Admin and coupon GMV (USD)</div></div>
       <div class="tile info"><div class="v">${k.replaced.toLocaleString()}</div><div class="l">Call-matched orders replaced by admin orders</div></div>
       <div class="tile bad"><div class="v">${(k.noticket+(k.nosales||0)).toLocaleString()}</div><div class="l">No ticket for this email${k.nosales?` (incl. ${k.nosales.toLocaleString()} non-sales coupon)`:""}</div></div>
-      <div class="tile bad"><div class="v">${(k.nocall||0).toLocaleString()}</div><div class="l">CS code orders with no completed call within ${plural(st.csWindowDays,"day")}</div></div></div>
+      <div class="tile bad"><div class="v">${(k.nophone||0).toLocaleString()}</div><div class="l">CS code orders with no customer phone (Manual validation)</div></div>
+      <div class="tile"><div class="v">${((k.nocall||0)+(k.zero||0)+(k.campaign||0)).toLocaleString()}</div><div class="l">Not CS Sales: no call within ${plural(st.csWindowDays,"day")}, zero value or campaign code</div></div></div>
     <div class="tiles">
       <div class="tile plum"><div class="v">${k.finalOrders.toLocaleString()}</div><div class="l">Final orders counted (call + admin + coupon)</div></div>
       <div class="tile plum"><div class="v">${fmtUSD(k.finalGmv)}</div><div class="l">Final GMV (USD)</div></div></div>
@@ -1303,7 +1335,7 @@ function renderCouponTable(){
   const total=list.length;list=list.slice(0,u.limit);
   const body=list.map(x=>{const st=PRIO_STATUS[x.result],t=x.ticket;
     return `<tr><td class="nowrap">${esc(x.id)}</td><td><span class="pill ${x.src.has("Admin")?"info":"plum"}">${esc(x.srcLabel)}</span></td><td class="nowrap">${esc([...x.codes].join(", "))||"—"}</td><td class="nowrap">${esc(fmtDate(x.date))}</td><td>${esc(x.email)||"—"}</td><td class="num nowrap">${fmtUSD(x.usd)}</td><td>${esc(x.status)||"—"}</td>
-      <td class="nowrap">${t?esc(t.id):"—"}</td><td class="nowrap">${t?esc(t.agent):"—"}</td><td class="nowrap">${t?esc(fmtDate(t.created)):"—"}</td><td class="nowrap">${x.csCode?(x.lastCall?esc(fmtShort(x.lastCall.start)+", "+x.lastCallAgent+" ("+daysFrom(x.date,x.lastCall.start).replace(/ after$/," before the order")+")"+(x.phoneVia==="carrier"?", phone from Carrier Hub":"")):(x.phoneVia?"None":"No customer phone")):"—"}</td><td><span class="pill ${st.cls}">${st.label}</span></td></tr>`;}).join("");
+      <td class="nowrap">${t?esc(t.id):"—"}</td><td class="nowrap">${t?esc(t.agent):"—"}</td><td class="nowrap">${t?esc(fmtDate(t.created)):"—"}</td><td class="nowrap">${x.csCode?(x.lastCall?esc(fmtShort(x.lastCall.start)+", "+x.lastCallAgent+" ("+daysFrom(x.date,x.lastCall.start).replace(/ after$/," before the order")+")"+(x.phoneVia==="carrier"?", phone from Carrier Hub":"")):(x.hasPhone?"None":"No customer phone")):"—"}</td><td><span class="pill ${st.cls}">${st.label}</span></td></tr>`;}).join("");
   $("#couponTable").innerHTML=`<div class="tbl"><table><thead><tr><th>Order number</th><th>Source</th><th>Coupon code</th><th>Order date (UAE)</th><th>Email</th><th class="num">USD</th><th>Status</th><th>Latest ticket</th><th>Agent credited</th><th>Ticket created (UAE)</th><th>Last completed call before order (CS codes)</th><th>Result</th></tr></thead><tbody>${body||`<tr><td colspan="12" class="empty">No orders match these filters.</td></tr>`}</tbody></table></div>
     <div class="more"><span>Showing ${list.length.toLocaleString()} of ${plural(total,"order")}</span>${total>list.length?`<button class="btn" data-act="more-coupons">Show 150 more</button>`:""}</div>`;
 }
@@ -1312,7 +1344,7 @@ function exportCoupons(){
   const r1=C.rows.map(x=>({"Order number":x.id,"Source":x.srcLabel,"Coupon code":[...x.codes].join(", "),"Order date (UAE)":fmtDate(x.date),"Email":x.email,"USD":x.usd==null?"":Math.round(x.usd*100)/100,
     "Status":x.status,"Placed by (admin)":x.placedBy,"Latest ticket":x.ticket?x.ticket.id:"","Agent credited":x.result==="credited"?x.ticket.agent:"","Ticket created (UAE)":x.ticket?fmtDate(x.ticket.created):"",
     "Ticket type":x.ticket?x.ticket.initiative:"","Last completed call before order (UAE)":x.lastCall?fmtDate(x.lastCall.start):"","Last call agent":x.lastCall?x.lastCallAgent:"","Customer phone found by":x.phoneVia==="carrier"?"Carrier Hub":x.phoneVia==="email"?"Ticket email":"",
-    "Days from call to order":x.lastCall&&x.date?Math.round((x.date-x.lastCall.start)/864e4)/10:"","Result":PRIO_STATUS[x.result].label}));
+    "Days from call to order":x.lastCall&&x.date?Math.round((x.date-x.lastCall.start)/864e4)/10:"","Campaign type":x.campaign||"","Result":PRIO_STATUS[x.result].label}));
   const r2=C.removed.map(r=>({"Ticket ID":r.t.id,"Agent":r.t.agent,"Order ID":r.o.id,"Purchase date (UAE)":fmtDate(r.o.date),"USD":toUSD(r.o)==null?"":Math.round(toUSD(r.o)*100)/100,"Why removed from call credit":r.why}));
   const r3=C.agents.map(a=>({"Agent":a.agent,"Call orders":a.call,"Admin orders":a.admin,"Coupon orders":a.coupon,"Total orders":a.total,"GMV (USD)":Math.round(a.gmv)}));
   saveFile("cs-sales-validation-step4-admin-coupons.xlsx",xlsxBlob([["Admin and coupon orders",r1],["Call orders removed",r2],["Final by agent",r3]]));
@@ -1323,7 +1355,7 @@ function exportOrders(){
   const t1=R.tickets.map(t=>({"Ticket ID":t.id,"Agent":t.agent,"Ticket created (UAE)":fmtDate(t.created),"Email":t.email,"Phone":t.phone,"Result":ORDER_STATUS[t.orderStatus].label,
     "Found by":t.via==="email"?"Email":t.via==="phone"?"Phone (Carrier Hub)":"","Orders found":t.orders.length,"Orders counted":t.counted.length,
     "Counted order IDs":t.counted.map(x=>x.o.id).join(", "),"First counted order date (UAE)":t.counted[0]?fmtDate(t.counted[0].o.date):"",
-    "Counted value":fmtValue(sumByCurrency(t.counted.map(x=>x.o))),"Counted GMV (USD)":Math.round(sumUSD(t.counted.map(x=>x.o))*100)/100,"Order window ends (UAE)":winEnd(t.windows)}));
+    "Counted value":fmtValue(sumByCurrency(t.counted.map(x=>x.o))),"Counted GMV (USD)":Math.round(sumUSD(t.counted.map(x=>x.o))*100)/100,"Regular orders count until (UAE)":winEnd(t.windows)}));
   const t2=[];R.tickets.forEach(t=>t.orders.forEach(x=>t2.push({"Ticket ID":t.id,"Agent":t.agent,"Order ID":x.o.id,"Purchase date (UAE)":fmtDate(x.o.date),"From ticket":daysFrom(x.o.date,t.created),
     "Grand total":x.o.total,"Currency":x.o.currency,"Grand total (USD)":toUSD(x.o)==null?"":Math.round(toUSD(x.o)*100)/100,"Status":x.o.status,"Found by":t.via==="email"?"Email":"Phone (Carrier Hub)","Counted":x.counted?"Yes":"No","Reason not counted":x.counted?"":reasonLabel(x.reason),
     "Also counted for":x.counted?x.o.tickets.filter(o=>o!==t).map(o=>o.id).join(", "):"",
@@ -1349,7 +1381,7 @@ function finalCredits(R){
   manualCredits().forEach(c=>out.push(c));
   /* Admin and coupon orders with no matching ticket count for the team, with no agent, until validated manually. */
   if(R.coupons){const mk=new Set(S.manual.map(m=>normOid(m.orderId)));
-    R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="codeoff"||x.result==="placeroff"||x.result==="nocall")&&!mk.has(x.key)).forEach(x=>{const mo=R.orders.byId.get(x.key);
+    R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="codeoff"||x.result==="placeroff"||x.result==="nophone")&&!mk.has(x.key)).forEach(x=>{const mo=R.orders.byId.get(x.key);
       out.push({t:TEAM,src:"Unassigned",kind:x.src.has("Admin")?"Admin":"Coupon",id:x.id,key:x.key,date:x.date,usd:x.usd,currency:(mo&&mo.currency)||x.currency,codes:[...x.codes]});});}
   out.sort((a,b)=>SRC_ORDER[a.src]-SRC_ORDER[b.src]||((b.t.created?b.t.created.getTime():0)-(a.t.created?a.t.created.getTime():0)));
   /* Every ticket that could get each order, in priority order (the first one gets it by default). */
@@ -1471,9 +1503,9 @@ function viewAnalysis(){
       <p><strong>Files.</strong> ${["fresh","maqsam","magento","carrier","coupons"].filter(x=>S.files[x]).map(x=>`${esc(SOURCES[x].label)} (${esc(S.files[x].fileName)})`).join("; ")}.</p>
       <p><strong>Tickets.</strong> Freshdesk tickets created in ${esc(monthLabel(prevMonth(mo)))} and ${esc(monthLabel(mo))}, ticket types: ${esc(initiativesInFile().size?[...initiativesInFile().keys()].filter(x=>!isExcludedInit(x)).join(", "):"all")}.</p>
       <p><strong>Calls.</strong> Maqsam calls linked to a ticket when the customer phone (last 9 digits) and the agent both match, using the agent mapping. Only Completed calls count as reaching the customer.</p>
-      <p><strong>Order window.</strong> A completed call opens a ${st.windowDays}-day window, counted ${st.windowMode==="elapsed"?`until ${st.windowDays+1} full days have passed`:st.windowMode==="cal"?"in calendar days":"in exact hours"}. Later completed calls, and no-answer calls with over ${st.extendSecs} seconds of ringing, extend or reopen it.</p>
-      <p><strong>Orders through calls.</strong> Found in Magento by the ticket email, or by the ticket phone in Carrier Hub when the email has no orders. The first order after a completed call inside the window counts; orders more than ${plural(st.orderBeforeDays,"day")} before the ticket don’t. ${st.countRepeat?"A later order counts when a new completed call came before it.":"Only the first order per ticket counts."}</p>
-      <p><strong>Admin and coupon orders.</strong> Admin orders count for the agent who placed them, and non-sales coupon orders for the customer’s ticket, no call needed. CS code orders count for the CS Sales agent who made the customer’s last completed call before the order, within ${plural(st.csWindowDays,"day")} of it. ${st.replaceCallOrders?"An admin order replaces the ticket’s other call-matched orders; coupon orders are added.":"They’re added to the ticket’s call-matched orders."}</p>
+      <p><strong>Regular orders.</strong> Counted when placed no more than ${plural(st.regWindowDays,"day")} after the latest completed call by the ticket’s own agent, and not before the ticket was created. Zero-value orders aren’t counted.</p>
+      <p><strong>Orders through calls.</strong> Found in Magento by the ticket email, or by the ticket phone in Carrier Hub when the email has no orders. Each order is checked on its own against the latest completed call before it. ${st.countRepeat?"A later order counts when a new completed call came before it.":"Only the first order per ticket counts."}</p>
+      <p><strong>Admin and coupon orders.</strong> Admin orders count for the agent who placed them, and non-sales coupon orders for the customer’s ticket, no call needed. CS code orders count for the CS Sales agent who made the customer’s last completed call before the order, within ${plural(st.csWindowDays,"day")} of it; otherwise they’re Not CS Sales. Orders with an Influencer, Agency, Marketing or CRM code, or a zero value, are Not CS Sales. ${st.replaceCallOrders?"An admin order replaces the ticket’s other call-matched orders; coupon orders are added.":"They’re added to the ticket’s call-matched orders."}</p>
       <p><strong>Statuses not counted.</strong> ${esc(st.excludedStatuses.join(", "))}.</p>
       <p><strong>GMV.</strong> Order grand totals converted to USD (${esc(Object.entries(st.usdRates).filter(([c])=>c!=="USD").map(([c,r])=>`${c} ${r}`).join(", "))} per USD); admin and coupon orders use the workbook’s own USD column. Times converted to UAE time from Cairo (Maqsam) and GMT (Magento, admin and coupon orders).</p>
       ${A.dup?`<p><strong>Shared orders.</strong> ${plural(A.dup,"order")} matched more than one ticket; each is counted once, for an admin or coupon match first, then the most recent ticket.</p>`:""}`}
@@ -1524,11 +1556,16 @@ function lookupOrder(id){
   return{key,id:p?p.id:mo.id,date:(p&&p.date)||(mo&&mo.date)||null,usd:p&&p.usd!=null?p.usd:mo?toUSD(mo):null,currency:(mo&&mo.currency)||(p&&p.currency)||"",
     status:(p&&p.status)||(mo&&mo.status)||"",email:(p&&p.email)||(mo&&mo.email)||"",src:p?p.srcLabel:"Magento"};
 }
+/* Hard exclusions: zero value, campaign code, or (regular orders only) placed before the chosen ticket was created. These orders stay Not CS Sales and can't be validated manually. */
+function hardExclusion(orderId,t){const R=S.results,key=normOid(orderId);if(!R||!key)return "";
+  const p=R.coupons?R.coupons.rows.find(x=>x.key===key):null,mo=R.orders?R.orders.byId.get(key):null;
+  if(p?p.zero:isZeroOrder(mo))return "zero";if(p&&p.campaign)return "campaign";
+  const d=(p&&p.date)||(mo&&mo.date)||null;if(!(p&&p.csCode)&&d&&t&&t.created&&d.getTime()<t.created.getTime())return "beforeticket";return "";}
 /* Manual credits feed the analysis as source "Manual", ahead of every other source. */
 function manualCredits(){
   const tix=ticketIndex(),out=[];
   const exK=excludedOrderKeys();
-  S.manual.forEach(m=>{const t=tix.get(String(m.ticketId).trim());if(!t)return;if(exK.has(normOid(m.orderId)))return;const o=lookupOrder(m.orderId);if(o&&isExcludedEmail(o.email))return;
+  S.manual.forEach(m=>{const t=tix.get(String(m.ticketId).trim());if(!t)return;if(exK.has(normOid(m.orderId)))return;const o=lookupOrder(m.orderId);if(o&&isExcludedEmail(o.email))return;if(hardExclusion(m.orderId,t))return;
     const date=o&&o.date?o.date:new Date(new Date(m.added).getTime()+4*36e5);
     out.push({t,src:"Manual",id:o?o.id:m.orderId,key:o?o.key:"manual:"+m.orderId,date,usd:o&&o.usd!=null?o.usd:(m.usd!=null&&m.usd!==""?+m.usd:null),currency:o?o.currency:"",comment:m.comment});});
   const sc=scopeRange();return out.filter(c=>c.date&&c.date.getTime()>=sc.start&&c.date.getTime()<sc.end);
@@ -1540,13 +1577,14 @@ function addManual(ticketId,orderId,comment,usd){
   const tix=ticketIndex();
   if(S.files.fresh&&!tix.has(ticketId)){toast(`Ticket ${ticketId} isn’t in the uploaded Freshdesk files`);return false;}
   if(S.manual.some(m=>normOid(m.orderId)===normOid(orderId))){toast(`Order ${orderId} is already validated manually`);return false;}
+  {const hx=hardExclusion(orderId,tix.get(ticketId));if(hx){toast(`Order ${orderId} can’t be validated manually. ${PRIO_STATUS[hx].label}`);return false;}}
   S.manual.push({ticketId,orderId,comment,usd:usd===""||usd==null?null:+usd,added:new Date().toISOString()});saveManual();
   toast(`Order ${orderId} counted for ticket ${ticketId}`);return true;
 }
 function viewManual(){
   const R=S.results,u=S.ui.m,q=(u.q||"").toLowerCase().trim();
   const done=new Set(S.manual.map(m=>normOid(m.orderId)));
-  const un=R&&R.coupons?R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff"||x.result==="nocall")&&!done.has(x.key)&&inSelMonth(x.date)&&(!q||[x.id,x.email,[...x.codes].join(" ")].some(v=>String(v).toLowerCase().includes(q)))):[];
+  const un=R&&R.coupons?R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff"||x.result==="nophone")&&!done.has(x.key)&&inSelMonth(x.date)&&(!q||[x.id,x.email,[...x.codes].join(" ")].some(v=>String(v).toLowerCase().includes(q)))):[];
   const admin=un.filter(x=>x.src.has("Admin")),coupon=un.filter(x=>!x.src.has("Admin"));
   const row=(x,list)=>`<tr><td class="nowrap">${esc(x.id)}</td><td class="nowrap">${esc(fmtDate(x.date))}</td><td>${esc(x.email)||"—"}</td>${list==="coupon"?`<td class="nowrap">${esc([...x.codes].join(", "))||"—"}</td>`:`<td class="nowrap">${esc(x.placedBy)||"—"}</td>`}<td class="num nowrap">${fmtUSD(x.usd)}</td><td>${esc(x.status)}</td>
     <td><input class="field mv-in" list="dl-tickets" data-mvt="${esc(x.key)}" placeholder="Ticket ID" aria-label="Ticket ID for order ${esc(x.id)}"></td><td><input class="field mv-in wide" data-mvc="${esc(x.key)}" placeholder="Comment" aria-label="Comment for order ${esc(x.id)}"></td>
@@ -1556,20 +1594,20 @@ function viewManual(){
     ${list.length?`<div class="tbl"><table><thead><tr><th>Order number</th><th>Order date (UAE)</th><th>Email</th><th>${kind==="coupon"?"Coupon code":"Placed by"}</th><th class="num">USD</th><th>Status</th><th>Ticket ID</th><th>Comment</th><th></th></tr></thead><tbody>${list.slice(0,u.limit).map(x=>row(x,kind)).join("")}</tbody></table></div>${list.length>u.limit?`<div class="more"><span>Showing ${u.limit} of ${list.length.toLocaleString()}</span><button class="btn" data-act="mv-more">Show 100 more</button></div>`:""}`
       :`<div class="empty">${R&&R.coupons?"Nothing left to review here.":"Upload the admin and coupon workbook (with Freshdesk, Maqsam and Magento) to see these orders."}</div>`}</section>`;
   const tix=ticketIndex();
-  const doneRows=S.manual.map((m,i)=>{const t=tix.get(String(m.ticketId).trim());const o=lookupOrder(m.orderId);const usd=o&&o.usd!=null?o.usd:m.usd;
-    return `<tr><td class="nowrap">${esc(m.ticketId)}${t?"":' <span class="pill bad">Not in Freshdesk file</span>'}</td><td class="nowrap">${t?esc(t.agent):"—"}</td><td class="nowrap">${esc(m.orderId)}${o?` <span class="pill neutral">${esc(o.src)}</span>`:' <span class="pill warn">Order not found</span>'}</td><td class="nowrap">${o&&o.date?esc(fmtDate(o.date)):"—"}</td><td class="num nowrap">${usd==null?"—":fmtUSD(+usd)}</td><td>${esc(m.comment)}</td><td class="nowrap small muted">${esc(new Date(m.added).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}))}</td><td><button class="btn quiet" data-act="mv-remove" data-i="${i}">Remove</button></td></tr>`;}).join("");
+  const doneRows=S.manual.map((m,i)=>{const t=tix.get(String(m.ticketId).trim());const o=lookupOrder(m.orderId);const usd=o&&o.usd!=null?o.usd:m.usd;const hx=hardExclusion(m.orderId,t);
+    return `<tr><td class="nowrap">${esc(m.ticketId)}${t?"":' <span class="pill bad">Not in Freshdesk file</span>'}</td><td class="nowrap">${t?esc(t.agent):"—"}</td><td class="nowrap">${esc(m.orderId)}${o?` <span class="pill neutral">${esc(o.src)}</span>`:' <span class="pill warn">Order not found</span>'}${hx?` <span class="pill bad">${esc(PRIO_STATUS[hx].label)}, not counted</span>`:""}</td><td class="nowrap">${o&&o.date?esc(fmtDate(o.date)):"—"}</td><td class="num nowrap">${usd==null?"—":fmtUSD(+usd)}</td><td>${esc(m.comment)}</td><td class="nowrap small muted">${esc(new Date(m.added).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}))}</td><td><button class="btn quiet" data-act="mv-remove" data-i="${i}">Remove</button></td></tr>`;}).join("");
   const mc=R?manualCredits():[];
   return `<section class="panel"><div class="panel-head"><h2>Add a sale manually</h2><p>Link any order to any uploaded ticket. It counts as a successful sale for that ticket’s agent, whatever the call, window or status rules say, and shows in the Analysis as a manual order.</p></div>
       <div class="mv-form"><input class="field" id="mvTicket" list="dl-tickets" placeholder="Ticket ID" aria-label="Ticket ID"><input class="field" id="mvOrder" placeholder="Order number" aria-label="Order number"><input class="field wide" id="mvComment" placeholder="Comment: why this sale is valid" aria-label="Comment"><input class="field" id="mvUsd" type="number" min="0" step="any" placeholder="USD (if order not in files)" aria-label="USD amount"><button class="btn primary" data-act="mv-add">Add and count</button></div></section>
     <section class="panel"><div class="toolbar" style="margin:0"><div class="grow"><input class="field" id="mq" type="search" placeholder="Search order number, email or coupon code" value="${esc(u.q||"")}" aria-label="Search unmatched orders"></div></div></section>
     ${table(admin,"admin","Admin orders not credited to an agent","Admin orders whose placer isn’t mapped to an agent on the Agent mapping tab. Map the placer there, or validate an order here by entering a ticket. Canceled, closed and other excluded statuses, and orders outside the selected month, aren’t listed.")}
-    ${table(coupon,"coupon","Coupon orders not credited to an agent",`CS code orders with no completed call by a CS Sales agent within ${plural(S.settings.csWindowDays,"day")} before the order, and ${(S.settings.nonSalesCoupons||[]).join(", ")||"non-sales coupon"} orders with no ticket at all (non-sales or CS Sales). Same exclusions as above.`)}
+    ${table(coupon,"coupon","Coupon orders not credited to an agent",`CS code orders whose customer phone can’t be found (no validated ticket and no Carrier Hub row), and ${(S.settings.nonSalesCoupons||[]).join(", ")||"non-sales coupon"} orders with no ticket at all (non-sales or CS Sales). Same exclusions as above.`)}
     <section class="panel"><div class="panel-head"><h2>Manually validated <span class="pill ok">${S.manual.length}</span></h2><p>${mc.length.toLocaleString()} of these fall in the validated months and are counted in the Analysis. Saved in this browser; download a copy to keep or share it.</p></div>
       <div class="toolbar">${downloads?`<button class="btn" data-act="mv-export">Download manual validations (.csv)</button>`:""}<button class="btn" data-act="mv-import">Upload manual validations</button></div>
       ${S.manual.length?`<div class="tbl"><table><thead><tr><th>Ticket</th><th>Agent credited</th><th>Order</th><th>Order date (UAE)</th><th class="num">USD</th><th>Comment</th><th>Added</th><th></th></tr></thead><tbody>${doneRows}</tbody></table></div>`:`<div class="empty">No manual validations yet.</div>`}</section>`;
 }
 function pendingManual(){const R=S.results;if(!R||!R.coupons)return[];const done=new Set(S.manual.map(m=>normOid(m.orderId)));
-  return R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff"||x.result==="nocall")&&!done.has(x.key)&&inSelMonth(x.date));}
+  return R.coupons.rows.filter(x=>(x.result==="noticket"||x.result==="nosales"||x.result==="placeroff"||x.result==="nophone")&&!done.has(x.key)&&inSelMonth(x.date));}
 function exportManualQueue(kind){
   const list=pendingManual().filter(x=>kind==="admin"?x.src.has("Admin"):!x.src.has("Admin"));
   if(!list.length){toast("Nothing left to validate here.");return;}
@@ -1590,10 +1628,10 @@ async function importManual(file){
   try{const text=/\.(xlsx|xls)$/i.test(file.name)?null:await file.text();let rows;
     if(text!=null){const wb=XLSX.read(text,{type:"string",raw:true});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:""});}
     else{const wb=XLSX.read(await file.arrayBuffer(),{type:"array"});rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:""});}
-    let n=0,skip=0,dup=0;const pick=(r,names)=>{const k=Object.keys(r).find(h=>names.includes(normH(h)));return k?String(r[k]).trim():"";};
+    let n=0,skip=0,dup=0,hard=0;const tix=ticketIndex();const pick=(r,names)=>{const k=Object.keys(r).find(h=>names.includes(normH(h)));return k?String(r[k]).trim():"";};
     rows.forEach(r=>{const tId=pick(r,["ticketid","ticket"]),oId=pick(r,["ordernumber","orderid","order"]),c=pick(r,["comment","comments","note"]),usd=pick(r,["usd","amountusd","gmvusd"]);
-      if(!oId)return;if(!tId){skip++;return;}if(S.manual.some(m=>normOid(m.orderId)===normOid(oId))){dup++;return;}S.manual.push({ticketId:tId,orderId:oId,comment:c||"Imported",usd:usd===""?null:+usd,added:pick(r,["added"])||new Date().toISOString()});n++;});
-    saveManual();render();toast(`${plural(n,"manual validation")} added`+(skip?` · ${plural(skip,"order")} without a ticket ID skipped`:"")+(dup?` · ${plural(dup,"order")} already validated`:""));}
+      if(!oId)return;if(!tId){skip++;return;}if(S.manual.some(m=>normOid(m.orderId)===normOid(oId))){dup++;return;}if(hardExclusion(oId,tix.get(tId))){hard++;return;}S.manual.push({ticketId:tId,orderId:oId,comment:c||"Imported",usd:usd===""?null:+usd,added:pick(r,["added"])||new Date().toISOString()});n++;});
+    saveManual();render();toast(`${plural(n,"manual validation")} added`+(skip?` · ${plural(skip,"order")} without a ticket ID skipped`:"")+(dup?` · ${plural(dup,"order")} already validated`:"")+(hard?` · ${plural(hard,"order")} skipped as Not CS Sales (zero value, campaign code or placed before the ticket)`:""));}
   catch(e){toast(`Couldn’t read ${file.name}`);}
 }
 function exportManual(){
@@ -1931,7 +1969,7 @@ function exportTickets(){
   const R=S.results;if(!R)return;
   const t1=R.tickets.map(t=>({"Ticket ID":t.id,"Agent":t.agent,"Ticket created (UAE)":t.created?fmtDate(t.created):"","CS Sales initiative":t.initiative,"Email":t.email,"Phone":t.phone,
     "Result":STATUS[t.status].label,"Linked calls":t.calls.length,"Completed calls":t.answeredCount,"Last call (UAE)":t.last?fmtDate(t.last.start):"",
-    "Order window opens (UAE)":winStart(t.windows),"Order window ends (UAE)":winEnd(t.windows),"Earlier windows":Math.max(0,(t.windows||[]).length-1)}));
+    "Last completed call (UAE)":winStart(t.windows),"Regular orders count until (UAE)":winEnd(t.windows),"Earlier completed calls":Math.max(0,(t.windows||[]).length-1)}));
   const t2=[];R.tickets.forEach(t=>t.calls.forEach(c=>t2.push({"Ticket ID":t.id,"Agent (Freshdesk)":t.agent,"Call ID":c.id,"Agent (Maqsam)":c.agent,"Call date (UAE)":fmtDate(c.start),
     "Compared to ticket":relDay(c.start,t.created),"Call state":c.state,"Ringing":fmtSecs(c.ring),"Duration":fmtSecs(c.dur),"ACW":fmtSecs(c.acw),"AHT":fmtSecs(c.aht),
     "Order window":ROLE[c.role]?ROLE[c.role][0]:"","Recording":c.rec})));
@@ -1940,8 +1978,8 @@ function exportTickets(){
 function exportGroups(){
   const R=S.results;if(!R)return;
   const g1=R.groups.map(g=>({"Customer phone":g.phone,"Agent":g.agent,"Tickets":g.ticketIds.join(", "),"Calls":g.calls.length,"Completed":g.answered,"Not completed":g.notAnswered,
-    "First call (UAE)":fmtDate(g.first),"Last call (UAE)":fmtDate(g.last),"Order window opens (UAE)":winStart(g.windows),"Order window ends (UAE)":winEnd(g.windows),
-    "Earlier windows":Math.max(0,g.windows.length-1),"Extensions":g.extended,"Total AHT (completed)":fmtSecs(g.totalAht),"Avg AHT (completed)":fmtSecs(g.avgAht),
+    "First call (UAE)":fmtDate(g.first),"Last call (UAE)":fmtDate(g.last),"Last completed call (UAE)":winStart(g.windows),"Regular orders count until (UAE)":winEnd(g.windows),
+    "Earlier completed calls":Math.max(0,g.windows.length-1),"Total AHT (completed)":fmtSecs(g.totalAht),"Avg AHT (completed)":fmtSecs(g.avgAht),
     "Call history":g.calls.map(c=>`${fmtShort(c.start)} ${c.state}`).join(" | ")}));
   saveFile("cs-sales-validation-step2.xlsx",xlsxBlob([["Repeat calls",g1]]));
 }
@@ -2017,6 +2055,10 @@ document.addEventListener("click",e=>{
     if(a==="sugg-reject"){const s=S.suggestions[+act.dataset.i];if(s){s.options.forEach(o=>S.rejected.add(normKey(s.maqsam)+"|"+normKey(o.c)));saveState();refresh();}return;}
     if(a==="link-maq"){const inp=document.querySelector(`[data-unmaq="${act.dataset.i}"]`);if(inp&&inp.value.trim()){upsertMapping(inp.dataset.name,inp.value.trim(),"Manual");refresh();toast("Mapping added");}else toast("Type or choose a Freshdesk name first");return;}
     if(a==="link-fresh"){const inp=document.querySelector(`[data-unfresh="${act.dataset.i}"]`);if(inp&&inp.value.trim()){upsertMapping(inp.value.trim(),inp.dataset.name,"Manual");refresh();toast("Mapping added");}else toast("Type or choose a Maqsam name first");return;}
+    if(a==="salescode-add"){const inp=$("#newSalesCode");const n=inp?inp.value.trim().toUpperCase():"";if(!n){toast("Enter a code to add");return;}
+      if((S.salesCodes||[]).some(x=>String(x.code).toUpperCase()===n&&x.on)){toast(`${n} is already on the list`);return;}
+      changeSalesCode(n,true,true);return;}
+    if(a==="salescodes-retry"){reloadSalesCodes().then(()=>render());render();return;}
     if(a==="map-add"){const mq=$("#addMaq").value.trim(),fr=$("#addFresh").value.trim();if(!mq||!fr){toast("Enter both a Maqsam name and a Freshdesk name");return;}upsertMapping(mq,fr,"Manual");refresh();toast("Mapping added");return;}
     return;
   }
@@ -2038,6 +2080,7 @@ if (tab) {
   S.tab = tab.dataset.tab;
   render();
   window.scrollTo({ top: 0 });
+  if (S.tab === "settings") reloadSalesCodes();
   return;
 }
   const at=e.target.closest("[data-atab]");
@@ -2055,9 +2098,11 @@ if (drop && !e.target.closest("input")) {
   if (inp) inp.click();
 }
 });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") reloadSalesCodes(); });
 document.addEventListener("keydown", e => {
   if (!isAdmin()) return;
 
+  if(e.target&&e.target.id==="newSalesCode"&&e.key==="Enter"){e.preventDefault();const b=document.querySelector('[data-act="salescode-add"]');if(b)b.click();return;}
   const drop = e.target.closest && e.target.closest("[data-drop]");
   if(drop&&e.target===drop&&(e.key==="Enter"||e.key===" ")){e.preventDefault();drop.querySelector("input[type=file]").click();}
 });
@@ -2090,10 +2135,8 @@ document.addEventListener("change", async e => {
   if(t.dataset.col){const f=S.files[t.dataset.col];if(!f)return;if(t.value==="")delete f.colmap[t.dataset.field];else f.colmap[t.dataset.field]=+t.value;f.dateOrder=detectDateOrder(t.dataset.col,f);refresh();return;}
   if(t.id==="scopeMonth"){S.ui.month=t.value;[S.ui.t,S.ui.g,S.ui.o].forEach(u=>{u.open.clear();u.limit=150;});compute();render();toast(`Validating ${monthLabel(t.value)}`);return;}
   if(t.id==="dateOrder"){S.dateOrder=t.value;saveState();refresh();return;}
-  if(t.id==="set-days"){const n=Math.round(+t.value);if(n>=1&&n<=90){S.settings.windowDays=n;saveState();compute();renderSteps();toast(`Order window set to ${n} days`);}else toast("Use a number of days from 1 to 90");return;}
-  if(t.id==="set-secs"){const n=Math.round(+t.value);if(n>=0&&n<=600){S.settings.extendSecs=n;saveState();compute();renderSteps();toast(`No-answer calls now extend above ${n} seconds`);}else toast("Use a number of seconds from 0 to 600");return;}
+  if(t.id==="set-regdays"){const n=Math.round(+t.value);if(n>=1&&n<=90){S.settings.regWindowDays=n;saveState();compute();renderSteps();toast(`Regular orders now count up to ${plural(n,"day")} after the call`);}else toast("Use a number of days from 1 to 90");return;}
   if(t.id==="set-csdays"){const n=Math.round(+t.value);if(n>=1&&n<=90){S.settings.csWindowDays=n;saveState();compute();renderSteps();toast(`CS code orders now need a completed call within ${plural(n,"day")}`);}else toast("Use a number of days from 1 to 90");return;}
-  if(t.id==="set-before"){const n=Math.round(+t.value);if(n>=0&&n<=30){S.settings.orderBeforeDays=n;saveState();compute();renderSteps();toast(`Orders can now be up to ${plural(n,"day")} before the ticket`);}else toast("Use a number of days from 0 to 30");return;}
   if(t.id==="cstatus"){S.ui.c.status=t.value;S.ui.c.limit=150;renderCouponTable();return;}
   if(t.id==="set-remember"){S.settings.rememberFiles=t.checked;saveState();if(t.checked){Object.keys(S.files).length&&toast("New uploads will be remembered. Upload the current files again to save them.");}else{idbClear();toast("Saved files removed from this computer");}render();return;}
   if(t.id==="aregion"){S.ui.a.region=t.value;render();return;}
@@ -2105,7 +2148,6 @@ document.addEventListener("change", async e => {
   if(t.id==="set-replace"){S.settings.replaceCallOrders=t.checked;saveState();compute();render();return;}
   if(t.id==="set-coupon"){S.settings.couponCode=t.value.trim();saveState();compute();render();toast(S.settings.couponCode?`Using coupon code ${S.settings.couponCode}`:"Using every row in the coupon file");return;}
   if(t.id==="set-cal"){S.settings.windowMode=t.value;saveState();compute();render();toast("Window counting updated");return;}
-  if(t.id==="set-field"){S.settings.extendField=t.value;saveState();compute();renderSteps();return;}
   if(t.dataset.tz){S.settings.tz[t.dataset.tz]=t.value;saveState();compute();renderSteps();toast(`${SOURCES[t.dataset.tz].label.split(" ")[0]} times now read as ${tzLabel(t.value).split(" (")[0]}`);return;}
   if(t.dataset.mapsel!=null){const m=S.mapping[+t.dataset.mapsel];if(!m)return;if(normKey(m.freshdesk)!==normKey(t.value))S.rejected.add(normKey(m.maqsam)+"|"+normKey(m.freshdesk));m.freshdesk=t.value;m.source=m.source==="Manual"?"Manual":"Corrected";delete m.score;saveState();refresh();toast(`${m.maqsam} now links to ${m.freshdesk}`);return;}
   if(t.id==="tagent"){S.ui.t.agent=t.value;S.ui.t.limit=150;renderTicketTable();return;}
@@ -2115,8 +2157,9 @@ document.addEventListener("change", async e => {
   if(t.dataset.init!=null){const n=t.dataset.init,l=S.settings.excludedInitiatives.filter(x=>initKey(x)!==initKey(n));if(!t.checked)l.push(n);S.settings.excludedInitiatives=l;[S.ui.t,S.ui.g,S.ui.o].forEach(u=>{u.open.clear();u.limit=150;});saveState();compute();renderSteps();renderScope();toast(t.checked?`${n} tickets are now validated`:`${n} tickets are now set aside`);return;}
   if(t.dataset.placer!=null){const n=t.dataset.placer,k=normKey(n);S.placerMap=S.placerMap.filter(x=>normKey(x.placer)!==k);S.placerMap.push({placer:n,freshdesk:t.value});saveState();refresh();toast(t.value?`Admin orders by ${n} now go to ${t.value}`:`Admin orders by ${n} are now not credited to any agent`);return;}
   if(t.dataset.nscoupon!=null){const n=t.dataset.nscoupon.toUpperCase(),l=(S.settings.nonSalesCoupons||[]).filter(x=>x.trim().toUpperCase()!==n);if(t.checked)l.push(n);S.settings.nonSalesCoupons=l;saveState();refresh();renderScope();toast(t.checked?`${n} orders now count for non-CS Sales agents only`:`${n} orders now follow the normal coupon rule`);return;}
-  if(t.dataset.coupon!=null){const n=t.dataset.coupon,l=S.settings.excludedCoupons.filter(x=>x.trim().toUpperCase()!==n.toUpperCase());if(!t.checked)l.push(n);S.settings.excludedCoupons=l;saveState();compute();renderSteps();toast(t.checked?`${n} orders now count for agents`:`${n} orders now count for the team only`);return;}
+  if(t.dataset.salescode!=null){await changeSalesCode(t.dataset.salescode.toUpperCase(),t.checked,false);return;}
   if(t.id==="set-nscoupons"){S.settings.nonSalesCoupons=[...new Set(t.value.split(/[\n,]+/).map(x=>x.trim().toUpperCase()).filter(Boolean))];saveState();refresh();renderScope();toast(`${plural(S.settings.nonSalesCoupons.length,"code")} for non-sales agents only`);return;}
+  if(t.dataset.camp!=null){const k=t.dataset.camp,l=[...new Set(t.value.split(/[\n,;]+/).map(x=>x.trim().toUpperCase()).filter(Boolean))];S.settings.campaignCodes=Object.assign({},S.settings.campaignCodes,{[k]:l});saveState();refresh();toast(`${plural(l.length,k+" code")} set as Not CS Sales`);return;}
   if(t.id==="set-expeople"||t.id==="set-exemails"){const l=[...new Set(t.value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean))];if(t.id==="set-expeople")S.settings.excludedPeople=l;else S.settings.excludedEmails=l.map(x=>x.toLowerCase());saveState();refresh();renderScope();toast(t.id==="set-expeople"?`${l.length} ${l.length===1?"person":"people"} left out`:`${plural(l.length,"email")} left out`);return;}
   if(t.dataset.exstatus!=null){const n=t.dataset.exstatus,l=S.settings.excludedStatuses.filter(x=>x.trim().toLowerCase()!==n.trim().toLowerCase());if(t.checked)l.push(n);S.settings.excludedStatuses=l;saveState();compute();renderSteps();toast(t.checked?`${n} orders no longer count`:`${n} orders now count`);return;}
   if(t.id==="orepeat"||t.id==="set-repeat"){S.settings.countRepeat=t.checked;if(!t.checked&&S.ui.o.status==="multi")S.ui.o.status="";S.ui.o.limit=150;saveState();compute();render();toast(t.checked?"Later orders count again when a new completed call comes before them":"Only the first order per ticket is counted");return;}
@@ -2182,6 +2225,7 @@ async function uploadMapping(file){
       loadState();
       loadManual();
       loadOverrides();
+      await loadSalesCodes();
       await restoreFiles();
 
       S.mode = "validation";
