@@ -36,6 +36,12 @@ var db={
     };
   }
 };
+/* Sales/CS codes: one shared list for every user, kept on the server (Code.gs). */
+var salesCodes = {
+  get: function() { return run("getSalesCodes", []); },
+  add: function(code) { return run("addSalesCode", [code]); },
+  set: function(code, checked) { return run("setSalesCodeChecked", [code, !!checked]); }
+};
 var user = {
   get: function() {
     return run("getCurrentUserAccess", []);
@@ -47,9 +53,9 @@ window.claude = {
       name === "downloads" ? downloads :
       name === "db" ? db :
       name === "user" ? user :
+      name === "salesCodes" ? salesCodes :
       null
     );
   }
 };})();
 </script>
-
